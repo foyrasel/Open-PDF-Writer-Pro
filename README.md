@@ -6,13 +6,14 @@
 
 **The free, open-source PDF reader + writer. No subscription. No account. No cloud.**
 
-A complete desktop PDF editor — annotate, draw, run design reviews with cloud marks,
-rearrange pages, fill forms, and export — 100% offline, MIT licensed.
+A complete desktop PDF editor and drawing markup tool for engineers. Annotate, measure
+to scale, add structural symbols, run design reviews with cloud marks, rearrange pages,
+fill forms and export, 100% offline, MIT licensed.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-orange.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
-[![Electron](https://img.shields.io/badge/Electron-44-9feaf9?logo=electron&logoColor=white)](https://www.electronjs.org/)
-[![PDF.js](https://img.shields.io/badge/PDF.js-6.4-yellow)](https://mozilla.github.io/pdf.js/)
+[![Electron](https://img.shields.io/badge/Electron-45-9feaf9?logo=electron&logoColor=white)](https://www.electronjs.org/)
+[![PDF.js](https://img.shields.io/badge/PDF.js-6.5-yellow)](https://mozilla.github.io/pdf.js/)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 **⭐ Star this repo if it saves you from a subscription! ⭐**
@@ -48,6 +49,16 @@ rearrange pages, fill forms, and export — 100% offline, MIT licensed.
 
 ## Screenshots
 
+**Measure to scale**: set the drawing scale (or calibrate from a known dimension), then
+measure lengths, areas, perimeters and angles in mm, m or ft-in:
+
+![Measure to scale](docs/screenshots/measure.png)
+
+**Engineering markup**: supports, point loads, UDLs, moments, north arrow, callouts,
+review clouds and stamps:
+
+![Engineering markup](docs/screenshots/engineering.png)
+
 **Design review with cloud marks** — numbered issue badges, status tracking, comments:
 
 ![Design review](docs/screenshots/design-review.png)
@@ -82,6 +93,20 @@ rearrange pages, fill forms, and export — 100% offline, MIT licensed.
 - Drawing: pen (freehand), rectangle, ellipse, line, arrow, cloud, eraser, fill toggle
 - Undo/redo, comments with replies, accept/reject status per comment
 
+### Measure to scale (new in v2.2)
+- **Length, perimeter, area, angle and circle** tools with live readouts on the drawing
+- **Drawing scale per page**: pick 1:50, 1:100, 1/4" = 1'-0" and more, type a custom scale, or **calibrate** by clicking both ends of a known dimension
+- Units: mm, cm, m, ft-in, ft, in, switchable at any time
+- Points snap to markup ends (hold `Alt` to turn off), `Shift` locks to 15° steps
+- **Measurements list** with total length and area across pages, exported to CSV
+
+### Engineering markup (new in v2.2)
+- Structural symbols: pinned, roller and fixed supports, point load, UDL, moment, north arrow
+- Dimension lines, callouts with a leader, cloud polygons, polylines and polygons
+- Every markup can be selected, moved, resized, restyled, duplicated (`Ctrl+D`) and nudged with the arrow keys
+- **Markups sidebar** with filters (measurements, review, text, symbols, shapes, forms)
+- **Layers sidebar** to hide or show each kind of markup
+
 ### Design review (Acrobat/Bluebeam-style)
 - **Cloud + Note** — draw a cloud around an issue; it gets an auto-numbered badge and opens a comment panel
 - **Cloud only** — visual grouping without a comment
@@ -91,18 +116,20 @@ rearrange pages, fill forms, and export — 100% offline, MIT licensed.
 
 ### Page operations (saved into the PDF)
 - Rotate pages, extract pages by range, delete, insert from another PDF, move, split, merge, crop
+- Markups move with their pages when you rotate, delete, insert or reorder pages
 
 ### Editing & output
 - Add text, whiteout, embed images, edit document metadata (title, author, keywords)
 - Form fields: text, checkbox, radio, signature
-- Save with all annotations burned in as vector graphics · export pages as PNG or single-page PDFs · print
+- Save a copy with all markups burned in as vector graphics (sticky notes stay as real PDF comments, form fields as real fields)
+- Export pages as PNG or single-page PDFs with markups · export a markups CSV · print just the pages
 
 ---
 
 ## 📦 Install
 
 ### Windows (portable — no installer needed)
-1. Download **`OpenPDFWriter-Portable-2.1.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Portable-2.2.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
 
@@ -138,7 +165,10 @@ npm run dist:linux   # Linux .AppImage
 | `Ctrl+Z` / `Ctrl+Y` | Undo / Redo | `L` / `A` / `C` | Line / Arrow / Cloud |
 | `Ctrl+=` / `Ctrl+-` | Zoom in / out | `D` / `E` | Cloud + Note / Eraser |
 | `←` / `→` | Previous / next page | `Delete` | Delete selected annotation |
-| `Esc` | Close dialogs/panels | `Ctrl+/` | Show all shortcuts |
+| `M` / `K` | Measure length / Callout | `Ctrl+D` | Duplicate selected markup |
+| `Enter` / double-click | Finish a polyline, area or perimeter | `Backspace` | Remove the last point while drawing |
+| `Shift` (drawing) | Lock to 15° steps | `Alt` (measuring) | Turn off snapping |
+| `Esc` | Cancel the tool or close dialogs | `Ctrl+/` | Show all shortcuts |
 
 ---
 
@@ -154,12 +184,24 @@ npm run dist:linux   # Linux .AppImage
 
 ---
 
+## Measuring a drawing (30 seconds)
+
+1. Open the drawing and go to the **Measure** tab
+2. Pick the drawing scale for the page (for example 1:100), or press **Calibrate** and click both ends of a dimension you know
+3. Press **Length** (`M`) and click two points, or **Area** and click around an outline, then `Enter`
+4. Open the **Markups** sidebar and filter by Measurements to see totals, or export them to CSV
+
+---
+
 ## Roadmap
 
 - [x] Full-text search with match highlighting (v2.1)
 - [x] Dark mode (v2.1)
 - [x] Recent files (v2.1)
 - [x] Design review cloud marks with numbered issues (v2.1)
+- [x] Measure to scale with calibration, areas and angles (v2.2)
+- [x] Structural symbols, callouts and dimension lines (v2.2)
+- [ ] Keep markups editable after saving (save as PDF annotations, not flattened)
 - [ ] PDF compare (diff two revisions side by side)
 - [ ] OCR for scanned documents (via tesseract.js)
 - [ ] Fill existing AcroForm fields
@@ -171,25 +213,28 @@ npm run dist:linux   # Linux .AppImage
 
 ## Contributing
 
-Issues and pull requests are welcome! The whole UI lives in a single file
-(`electron-app/renderer/index.html`), so it's easy to hack on — no framework build
-step, just edit and `npm start`. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Issues and pull requests are welcome! There is no framework and no build step: the UI is
+`electron-app/renderer/index.html` (layout and styles), `app.mjs` (the app) and
+`markup-geometry.mjs` (measuring and drawing maths, with unit tests in `electron-app/test`).
+Just edit and `npm start`, and run `npm test` before a pull request. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 **Good first issues:** multi-language UI, new stamp types, macOS/Linux packaging & testing,
 unit tests for the PDF operations.
 
 ## Tech stack
 
-- **Electron 44** — cross-platform desktop shell
-- **PDF.js 6.4** (Mozilla) — PDF rendering + text extraction
+- **Electron 45** — cross-platform desktop shell
+- **PDF.js 6.5** (Mozilla) — PDF rendering + text extraction
 - **pdf-lib 1.17** — programmatic PDF manipulation
-- Zero other runtime dependencies — the entire UI is one HTML file
+- Zero other runtime dependencies and no build step
 
 ## Known limitations
 
 - **Password protection**: pdf-lib cannot encrypt PDFs; use [qpdf](https://github.com/qpdf/qpdf) (`qpdf --encrypt user owner 256 -- in.pdf out.pdf`)
 - **Editing existing text**: PDFs don't support true text editing — use **Add Text** to overlay corrections
 - **Scanned PDFs**: no built-in OCR yet (on the roadmap)
+- **Saved markups are flattened**: Save writes a copy with markups drawn into the page, so they can't be moved again after reopening (sticky notes and form fields stay editable). Keep the original file for further edits.
+- **Symbols in saved text**: the standard PDF fonts can't show every character, so on save `≥` becomes `>=`, `σ` becomes `sigma` and so on. On screen everything shows as typed.
 
 ## License
 
