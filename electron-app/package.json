@@ -1,7 +1,7 @@
 {
   "name": "open-pdf-writer",
-  "version": "2.1.0",
-  "description": "Free, open-source desktop PDF reader + writer (Acrobat-style). Annotations, drawing, page operations, forms, comments. Electron + PDF.js + pdf-lib. MIT License.",
+  "version": "2.2.0",
+  "description": "Free, open-source desktop PDF reader, writer and engineering markup tool. Measure to scale, clouds, callouts, structural symbols, review lists, page operations, forms. Electron + PDF.js + pdf-lib. MIT License.",
   "main": "main.cjs",
   "author": {
     "name": "Open PDF Writer",
@@ -16,7 +16,8 @@
     "dist:win-dir": "electron-builder --win dir --publish never",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:linux": "electron-builder --linux AppImage --publish never",
-    "shots": "electron shot-driver.cjs /tmp/sample.pdf /tmp/shots"
+    "shots": "electron shot-driver.cjs /tmp/sample.pdf /tmp/shots",
+    "test": "node --test test/*.test.mjs"
   },
   "devDependencies": {
     "electron": "^45.2.3",
