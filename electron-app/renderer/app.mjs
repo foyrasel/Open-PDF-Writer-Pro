@@ -12,7 +12,7 @@ pdfLibScript.src = "./pdf-lib.min.js";
 document.head.appendChild(pdfLibScript);
 await new Promise((resolve, reject) => { pdfLibScript.onload = resolve; pdfLibScript.onerror = reject; });
 
-const APP_VERSION = "2.2.0";
+const APP_VERSION = "2.3.0";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
