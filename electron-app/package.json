@@ -8,16 +8,22 @@
     "email": "open-pdf-writer@users.noreply.github.com"
   },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/foyrasel/Open-PDF-Writer-Pro.git"
+  },
+  "homepage": "https://github.com/foyrasel/Open-PDF-Writer-Pro",
   "private": true,
   "scripts": {
     "start": "electron . --no-sandbox",
     "dev": "electron . --no-sandbox --enable-logging",
-    "dist:win": "electron-builder --win portable --publish never",
+    "dist:win": "electron-builder --win nsis zip --publish never",
     "dist:win-dir": "electron-builder --win dir --publish never",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:linux": "electron-builder --linux AppImage --publish never",
     "shots": "electron shot-driver.cjs /tmp/sample.pdf /tmp/shots",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "dist:win-portable": "electron-builder --win portable --publish never"
   },
   "devDependencies": {
     "electron": "^45.2.3",
@@ -29,24 +35,82 @@
     "directories": {
       "output": "release"
     },
-    "files": ["main.cjs", "preload.cjs", "renderer/**/*"],
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "renderer/**/*"
+    ],
     "win": {
-      "target": [{
-        "target": "portable",
-        "arch": ["x64"]
-      }]
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "OpenPDFWriter-Portable-${version}.${ext}"
     },
     "mac": {
-      "target": [{
-        "target": "dmg",
-        "arch": ["x64"]
-      }]
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
     },
     "linux": {
-      "target": [{
-        "target": "AppImage",
-        "arch": ["x64"]
-      }]
-    }
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "copyright": "Copyright © Open PDF Writer contributors (MIT)",
+    "fileAssociations": [
+      {
+        "ext": "pdf",
+        "name": "PDF Document",
+        "description": "PDF document",
+        "mimeType": "application/pdf",
+        "role": "Editor"
+      }
+    ],
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Open PDF Writer",
+      "artifactName": "OpenPDFWriter-Setup-${version}.${ext}",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "foyrasel",
+        "repo": "Open-PDF-Writer-Pro",
+        "releaseType": "draft"
+      }
+    ],
+    "extraFiles": [
+      {
+        "from": "README.txt",
+        "to": "README.txt"
+      }
+    ]
   }
 }

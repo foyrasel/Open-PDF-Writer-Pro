@@ -128,7 +128,16 @@ review clouds and stamps:
 
 ## 📦 Install
 
-### Windows (portable — no installer needed)
+### Windows installer (recommended)
+1. Download **`OpenPDFWriter-Setup-2.2.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+2. Run it, pick where to install, and finish. You get Start menu and desktop shortcuts, and
+   **Open PDF Writer** appears in *Open with* for every PDF
+3. Uninstall any time from Windows Settings → Apps
+
+> Windows may show "Windows protected your PC" because the app isn't code-signed yet.
+> Click **More info** → **Run anyway**.
+
+### Windows (portable, no install)
 1. Download **`OpenPDFWriter-Portable-2.2.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
@@ -147,7 +156,7 @@ npm start
 ### Build your own binaries
 ```bash
 cd electron-app
-npm run dist:win     # Windows portable .exe
+npm run dist:win     # Windows installer (setup .exe) and portable .zip (build on Windows, or Linux with wine)
 npm run dist:mac     # macOS .dmg
 npm run dist:linux   # Linux .AppImage
 ```
