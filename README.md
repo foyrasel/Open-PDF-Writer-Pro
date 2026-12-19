@@ -70,6 +70,10 @@ review clouds and stamps:
   <img src="docs/screenshots/dark-mode.png" width="49%" alt="Dark mode" />
 </p>
 
+**OCR for scanned PDFs**: read English and Bangla scans, then search, highlight and copy their text:
+
+![OCR on a scanned page](docs/screenshots/ocr.png)
+
 **Comments sidebar** — every note, reply, and review issue in one list:
 
 <p align="center">
@@ -113,6 +117,13 @@ review clouds and stamps:
 - Issue lifecycle: 🔴 open → 🟢 accepted / 🔴 rejected / 🔵 completed
 - **Review List** — table of all issues with click-to-navigate
 - **Export CSV/TXT** — share the issue register with the project team
+
+### Scanned PDFs (OCR, new)
+- **Tools → OCR** reads the words in scanned pages, in **English, Bangla, or both**
+- The text is added invisibly behind the scan: **search (Ctrl+F), highlight and copy** then work on it, and it stays in the saved PDF
+- **Copy Text** (drag over any text) and **Page Text** (copy a whole page)
+- Runs fully offline on your computer; nothing is uploaded
+- Opening a scan shows a hint in the status bar
 
 ### Page operations (saved into the PDF)
 - Rotate pages, extract pages by range, delete, insert from another PDF, move, split, merge, crop
@@ -203,7 +214,7 @@ npm run dist:linux   # Linux .AppImage
 - [x] Structural symbols, callouts and dimension lines (v2.2)
 - [ ] Keep markups editable after saving (save as PDF annotations, not flattened)
 - [ ] PDF compare (diff two revisions side by side)
-- [ ] OCR for scanned documents (via tesseract.js)
+- [x] OCR for scanned documents, English and Bangla (via tesseract.js)
 - [ ] Fill existing AcroForm fields
 - [ ] Multi-language UI (help wanted!)
 - [ ] Auto-update & code signing
@@ -226,13 +237,14 @@ unit tests for the PDF operations.
 - **Electron 45** — cross-platform desktop shell
 - **PDF.js 6.5** (Mozilla) — PDF rendering + text extraction
 - **pdf-lib 1.17** — programmatic PDF manipulation
+- **tesseract.js 6** — offline OCR (English and Bangla data bundled)
 - Zero other runtime dependencies and no build step
 
 ## Known limitations
 
 - **Password protection**: pdf-lib cannot encrypt PDFs; use [qpdf](https://github.com/qpdf/qpdf) (`qpdf --encrypt user owner 256 -- in.pdf out.pdf`)
 - **Editing existing text**: PDFs don't support true text editing — use **Add Text** to overlay corrections
-- **Scanned PDFs**: no built-in OCR yet (on the roadmap)
+- **OCR accuracy** depends on the scan: clean, straight scans at 200 to 300 dpi read best. Handwriting and sideways pages aren't read. Check important numbers before relying on them
 - **Saved markups are flattened**: Save writes a copy with markups drawn into the page, so they can't be moved again after reopening (sticky notes and form fields stay editable). Keep the original file for further edits.
 - **Symbols in saved text**: the standard PDF fonts can't show every character, so on save `≥` becomes `>=`, `σ` becomes `sigma` and so on. On screen everything shows as typed.
 
