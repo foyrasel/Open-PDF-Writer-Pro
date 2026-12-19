@@ -1,8 +1,20 @@
-Open PDF Writer Pro v2.2.0
+Open PDF Writer Pro v2.3.0
 ==========================
 
 A free, open-source desktop PDF editor and drawing markup tool for engineers.
 Built with Electron + PDF.js + pdf-lib. MIT License.
+
+NEW IN v2.3 - OCR FOR SCANNED PDFs
+----------------------------------
+Tools tab:
+  OCR        : Reads the words in scanned pages, in English, Bangla or both.
+               The text is added invisibly behind the scan, so Find (Ctrl+F),
+               Highlight and copying work on it, and it stays in the saved PDF.
+               Runs on this computer; nothing is uploaded.
+  Copy Text  : Drag over any text to copy it.
+  Page Text  : Copies all the text on the current page.
+Check important numbers after OCR: clean, straight scans read best, and
+handwriting or sideways pages can't be read.
 
 NEW IN v2.2 - MEASURE TO SCALE
 ------------------------------
