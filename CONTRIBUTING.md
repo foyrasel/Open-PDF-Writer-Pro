@@ -19,6 +19,7 @@ There is no framework and no build step: edit a file, restart `npm start`, done.
 |---|---|
 | `renderer/index.html` | Page layout and all CSS |
 | `renderer/app.mjs` | The app: ribbon, viewer, markup tools, sidebars, dialogs, saving |
+| `renderer/ocr.mjs` | Offline OCR with tesseract.js (`renderer/ocr/` holds the engine and the English and Bangla data); `app.mjs` writes the result into the PDF as invisible text |
 | `renderer/markup-geometry.mjs` | Pure maths for markups: scales, units, lengths, areas, angles, symbol and cloud paths |
 | `test/*.test.mjs` | Unit tests for `markup-geometry.mjs` (`npm test`) |
 | `main.cjs` | Electron main process — menus, native dialogs, IPC |

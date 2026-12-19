@@ -279,6 +279,12 @@ input, select, textarea, button { font-family: inherit; }
 .right-panel .body input[type=color] { width: 56px; height: 26px; padding: 1px 2px; vertical-align: middle; }
 .right-panel .body input[type=checkbox], .right-panel .body input[type=radio] { width: auto; }
 .right-panel .body input[type=range] { padding: 0; }
+.ocr-row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin: 10px 0; font-size: 13px; }
+.ocr-row label { display: inline-flex; align-items: center; gap: 6px; }
+.ocr-row input[type=radio], .ocr-row input[type=checkbox] { width: auto; margin: 0; }
+.ocr-bar { height: 8px; background: #fde7d6; border-radius: 4px; overflow: hidden; margin: 6px 0 4px; }
+.ocr-bar > div { height: 100%; width: 0; background: #ea580c; transition: width .2s; }
+body.dark .ocr-bar { background: #431407; }
 .measure-box { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
 .measure-box .mv { font-size: 18px; font-weight: 700; color: #9a3412; font-variant-numeric: tabular-nums; }
 .measure-box .md { font-size: 11px; color: #6b7280; margin-top: 2px; }

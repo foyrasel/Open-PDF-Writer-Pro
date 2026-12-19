@@ -851,6 +851,7 @@ const TOOL_HINTS = {
   select: "Click a markup to select it. Drag to move, use the square handles to resize, double-click text to edit.",
   hand: "Drag to scroll the page.",
   eraser: "Click a markup to delete it.",
+  copytext: "Drag over text to copy it. Works on scans after OCR.",
   highlight: "Drag over text to highlight it.", underline: "Drag over text to underline it.", strike: "Drag over text to strike it through.",
   text: "Click to place a text box, or drag to size it.", callout: "Press at the point to mark and drag to where the text box goes.",
   sticky: "Click to place a sticky note.",
@@ -1083,7 +1084,7 @@ function attachToolHandlers(container, pageNum) {
       addAnnotation(newAnn("symbol", pageNum, { sym, x: raw.x, y: raw.y, rotation: 0, size: State.toolSymbolSize, label: SYMBOL_DEFAULTS[sym] || "", fontSize: 10, dash: "solid" }), { select: false });
       return;
     }
-    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout") {
+    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout" || tool === "copytext") {
       drag = { mode: "box", tool, p0: raw, p1: raw };
       layer.setPointerCapture(e.pointerId);
     }
@@ -1149,7 +1150,7 @@ function attachToolHandlers(container, pageNum) {
       drag.p1 = raw;
       const x = Math.min(drag.p0.x, raw.x), y = Math.min(drag.p0.y, raw.y), w = Math.abs(raw.x - drag.p0.x), h = Math.abs(raw.y - drag.p0.y);
       let tmp;
-      if (TEXT_MARKUP.has(drag.tool)) tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#0ea5e9", strokeWidth: 1, dash: "dashed", fill: "#0ea5e91a" });
+      if (TEXT_MARKUP.has(drag.tool) || drag.tool === "copytext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#0ea5e9", strokeWidth: 1, dash: "dashed", fill: "#0ea5e91a" });
       else if (drag.tool === "text") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#9ca3af", strokeWidth: 1, dash: "dashed" });
       else if (drag.tool === "callout") tmp = calloutAnn(pageNum, drag.p0, raw);
       else tmp = boxAnn(drag.tool, pageNum, x, y, w, h);
@@ -1183,6 +1184,14 @@ function attachToolHandlers(container, pageNum) {
       const { tool, p0, p1 } = dr;
       const x = Math.min(p0.x, p1.x), y = Math.min(p0.y, p1.y), w = Math.abs(p1.x - p0.x), h = Math.abs(p1.y - p0.y);
       const clicked = Math.max(w, h) * State.zoom < 4;
+      if (tool === "copytext") {
+        if (clicked) return;
+        const text = await getTextInRect(pageNum, x, y, w, h);
+        if (!text.trim()) { toast("No text found there. If this is a scan, run Tools → OCR first."); return; }
+        await copyToClipboard(text);
+        toast(`Copied ${text.length.toLocaleString()} characters: ${text.length > 60 ? text.slice(0, 60).replace(/\n/g, " ") + "…" : text.replace(/\n/g, " ")}`);
+        return;
+      }
       if (TEXT_MARKUP.has(tool)) {
         if (clicked) return;
         const quads = await getTextQuadsForSelection(pageNum, x, y, w, h);
@@ -1269,6 +1278,279 @@ async function getTextQuadsForSelection(pageNum, x, y, w, h) {
     } else quads.push({ x: qx, y: qy, width: qw, height: qh });
   }
   return quads;
+}
+
+// ---------- reading text out of a page (native text, or text that OCR added) ----------
+async function pageTextBoxes(pageNum) {
+  const page = await State.pdf.getPage(pageNum);
+  const items = await getTextItems(pageNum);
+  const vp = page.getViewport({ scale: 1 });
+  const out = [];
+  for (const it of items) {
+    if (!it.str) continue;
+    const [a, b, c, d, e, f] = it.transform;
+    const len = Math.hypot(a, b) || 1, fh = Math.hypot(c, d) || it.height || 10;
+    const ux = a / len, uy = b / len, vx = c / fh, vy = d / fh;
+    const W = it.width || 0;
+    const corners = [[0, -0.22], [W, -0.22], [W, 0.95], [0, 0.95]].map(([s, t]) => applyT(vp.transform, e + ux * s + vx * t * fh, f + uy * s + vy * t * fh));
+    const xs = corners.map(p => p.x), ys = corners.map(p => p.y);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    out.push({ str: it.str, x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y });
+  }
+  return out;
+}
+
+// The text inside a rectangle (display points), in reading order
+async function getTextInRect(pageNum, x, y, w, h) {
+  const hits = [];
+  for (const b of await pageTextBoxes(pageNum)) {
+    if (!(b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y)) continue;
+    let str = b.str;
+    const chars = Array.from(str);
+    if (b.w >= b.h && chars.length > 1 && (b.x < x || b.x + b.w > x + w)) { // trim to the selected part of the line
+      const cw = b.w / chars.length;
+      const s = clamp(Math.floor((x - b.x) / cw), 0, chars.length - 1), t = clamp(Math.ceil((x + w - b.x) / cw), s + 1, chars.length);
+      str = chars.slice(s, t).join("");
+    }
+    hits.push({ str, x: Math.max(b.x, x), cy: b.y + b.h / 2, h: b.h, x1: b.x + b.w });
+  }
+  hits.sort((p, q) => p.cy - q.cy);
+  const lines = [];
+  for (const t of hits) {
+    const line = lines.find(l => Math.abs(l.cy - t.cy) < Math.min(l.h, t.h) * 0.5);
+    if (line) line.items.push(t); else lines.push({ cy: t.cy, h: t.h, items: [t] });
+  }
+  lines.sort((p, q) => p.cy - q.cy);
+  return lines.map(l => {
+    l.items.sort((p, q) => p.x - q.x);
+    let s = "", prev = null;
+    for (const t of l.items) { if (prev && t.x - prev.x1 > Math.min(prev.h, t.h) * 0.1) s += " "; s += t.str; prev = t; }
+    return s.replace(/\s+/g, " ").trim();
+  }).filter(Boolean).join("\n");
+}
+window.getTextInRect = getTextInRect;
+
+async function copyToClipboard(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch {
+    const ta = document.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select(); const ok = document.execCommand("copy"); ta.remove(); return ok;
+  }
+}
+
+window.copyPageText = async () => {
+  if (!State.pdf) return;
+  const info = await getPageInfo(State.currentPage);
+  const text = await getTextInRect(State.currentPage, 0, 0, info.w, info.h);
+  if (!text.trim()) { toast("This page has no text yet. If it's a scan, run OCR first."); return; }
+  await copyToClipboard(text);
+  toast(`Copied the text of page ${State.currentPage} (${text.length.toLocaleString()} characters)`);
+};
+
+async function pageHasText(pageNum) {
+  let n = 0;
+  for (const it of await getTextItems(pageNum)) n += (it.str || "").replace(/\s/g, "").length;
+  return n >= 30;
+}
+
+// =====================================================================
+// OCR: recognise text in scanned pages and write it into the PDF as
+// invisible text, so search, highlight, copy and the saved file all see it
+// =====================================================================
+let OCR = null; // ./ocr.mjs, loaded on first use
+const OCR_MAX_SIDE = 4200; // pixels on the long side of the image sent to OCR (about 300 dpi for A4 and A3)
+let ocrRun = null;
+
+window.showOcrDialog = () => {
+  if (!State.pdf) return;
+  if (State.encrypted) { toast("This PDF is password protected, so OCR can't add text to it. Save an unlocked copy first."); return; }
+  const lang = localStorage.getItem("opdf-ocr-lang") || "eng";
+  const langs = [["eng", "English"], ["ben", "Bangla"], ["eng+ben", "English and Bangla (slower)"]];
+  showModal(`<h3>Recognise text (OCR)</h3>
+    <p>Reads the words in scanned pages so you can search, highlight and copy them. The text is added invisibly behind the scan and is kept when you save. Everything runs on this computer.</p>
+    <div class="ocr-row"><label><input type="radio" name="ocrPages" value="current" checked /> This page (${State.currentPage})</label>
+    <label><input type="radio" name="ocrPages" value="all" /> All ${State.pdf.numPages} pages</label>
+    <label><input type="radio" name="ocrPages" value="range" /> Pages <input type="text" id="ocrRange" placeholder="e.g. 1-3, 5" style="width:110px" /></label></div>
+    <div class="ocr-row"><label>Language <select id="ocrLang">${langs.map(([v, l]) => `<option value="${v}" ${v === lang ? "selected" : ""}>${l}</option>`).join("")}</select></label></div>
+    <div class="ocr-row"><label><input type="checkbox" id="ocrForce" /> Also pages that already have text</label></div>
+    <div class="actions"><button onclick="closeModal()">Cancel</button><button class="primary" id="ocrStart">Recognise text</button></div>`);
+  document.getElementById("ocrRange").onfocus = () => { document.querySelector('input[name=ocrPages][value=range]').checked = true; };
+  document.getElementById("ocrStart").onclick = () => {
+    const mode = document.querySelector("input[name=ocrPages]:checked").value;
+    let pages;
+    try {
+      pages = mode === "current" ? [State.currentPage] : mode === "all" ? parsePageRange("all", State.pdf.numPages) : parsePageRange(document.getElementById("ocrRange").value, State.pdf.numPages);
+    } catch (err) { toast(err.message); return; }
+    if (!pages.length) { toast("Choose the pages to read"); return; }
+    const l = document.getElementById("ocrLang").value;
+    localStorage.setItem("opdf-ocr-lang", l);
+    const force = document.getElementById("ocrForce").checked;
+    closeModal(true);
+    runOcr(pages, l, force);
+  };
+};
+
+function ocrProgress(text, frac) {
+  let box = document.getElementById("ocrProgress");
+  if (!box) {
+    showModal(`<h3>Recognising text</h3><p id="ocrProgress"></p><div class="ocr-bar"><div id="ocrBar"></div></div>
+      <div class="actions"><button id="ocrCancel">Stop</button></div>`, { onClose: () => cancelOcr() });
+    document.getElementById("ocrCancel").onclick = () => cancelOcr();
+    box = document.getElementById("ocrProgress");
+  }
+  box.textContent = text;
+  document.getElementById("ocrBar").style.width = Math.round(clamp(frac, 0, 1) * 100) + "%";
+}
+function cancelOcr() { if (ocrRun) { ocrRun.cancelled = true; OCR?.terminate(); } }
+
+async function runOcr(pages, langs, force) {
+  if (ocrRun) { toast("OCR is already running"); return; }
+  const run = ocrRun = { cancelled: false };
+  const results = []; // { pageNum, info, scale, lines }
+  const skipped = [];
+  try {
+    ocrProgress("Starting the text reader…", 0);
+    if (!OCR) OCR = await import("./ocr.mjs");
+    for (let i = 0; i < pages.length && !run.cancelled; i++) {
+      const n = pages[i];
+      if (!force && await pageHasText(n)) { skipped.push(n); continue; }
+      const step = (s, p) => ocrProgress(`Page ${n} (${i + 1} of ${pages.length}): ${s === "recognizing text" ? "reading" : "preparing"}…`, (i + (s === "recognizing text" ? p : 0)) / pages.length);
+      step("", 0);
+      const page = await State.pdf.getPage(n);
+      const info = await getPageInfo(n);
+      const scale = Math.min(300 / 72, OCR_MAX_SIDE / Math.max(info.w, info.h));
+      const vp = page.getViewport({ scale });
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp, intent: "print" }).promise;
+      let lines;
+      try { lines = await OCR.recognize(canvas, langs, step); }
+      catch (err) { if (run.cancelled) break; throw err; }
+      canvas.width = canvas.height = 0;
+      results.push({ pageNum: n, info, scale, lines });
+    }
+    const words = results.reduce((s, r) => s + r.lines.reduce((t, l) => t + l.words.length, 0), 0);
+    if (words) {
+      ocrProgress("Adding the text to the PDF…", 1);
+      snapshot();
+      await withPdfLib(async (doc, L) => writeOcrText(doc, L, results));
+      await renderPage(State.currentPage); UI.renderSidebar();
+    }
+    closeModal(true);
+    const done = results.filter(r => r.lines.length).map(r => r.pageNum);
+    const skippedText = skipped.length === 1 ? "Page " + skipped[0] + " already has" : skipped.length + " pages already have";
+    let msg;
+    if (skipped.length === pages.length) msg = `${skippedText} text, so there was nothing to read. Tick "Also pages that already have text" to read ${skipped.length === 1 ? "it" : "them"} again.`;
+    else {
+      msg = words ? `Found ${words.toLocaleString()} words on ${done.length === 1 ? "page " + done[0] : done.length + " pages"}. You can now search, highlight and copy them.` : "No text was found on " + (pages.length - skipped.length === 1 ? "that page." : "those pages.");
+      if (skipped.length) msg += ` ${skippedText} text and ${skipped.length === 1 ? "was" : "were"} skipped.`;
+    }
+    if (run.cancelled) msg = "OCR stopped. " + (words ? `Text was added to ${done.length} page${done.length > 1 ? "s" : ""}.` : "No text was added.");
+    toast(msg); setStatus(msg);
+  } catch (err) {
+    console.error(err); closeModal(true);
+    toast("OCR failed: " + (err.message || err));
+  } finally { ocrRun = null; }
+}
+window.runOcr = runOcr;
+
+// Bangla text needs a Unicode font. The glyphs are never shown (the text is invisible),
+// so each character maps to its own glyph without shaping: that keeps the text exact for search and copy.
+let banglaFontBytes = null;
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script"); s.src = src;
+    s.onload = resolve; s.onerror = () => reject(new Error("Could not load " + src));
+    document.head.appendChild(s);
+  });
+}
+async function embedBanglaFont(doc) {
+  if (!window.regeneratorRuntime) await loadScript("./regenerator-runtime.js");
+  if (!window.fontkit) await loadScript("./fontkit.umd.min.js");
+  if (!banglaFontBytes) banglaFontBytes = new Uint8Array(await (await fetch("./fonts/noto-sans-bengali.woff")).arrayBuffer());
+  doc.registerFontkit(window.fontkit);
+  const font = await doc.embedFont(banglaFontBytes, { subset: true });
+  const fk = font.embedder.font;
+  fk.layout = (text) => ({ glyphs: Array.from(text, ch => fk.glyphForCodePoint(ch.codePointAt(0))) });
+  font.hasGlyph = (ch) => fk.glyphForCodePoint(ch.codePointAt(0)).id !== 0;
+  return font;
+}
+
+async function writeOcrText(doc, L, results) {
+  const { StandardFonts, degrees, pushGraphicsState, popGraphicsState, setTextRenderingMode, TextRenderingMode, PDFOperator, PDFNumber } = L;
+  const hScale = (pct) => PDFOperator.of("Tz", [PDFNumber.of(Math.round(pct * 100) / 100)]); // stretch text to the word's width
+  const latin = await doc.embedFont(StandardFonts.Helvetica);
+  let bangla = null;
+  const needsBangla = results.some(r => r.lines.some(l => l.words.some(w => Array.from(w.text).some(OCR.isBangla))));
+  if (needsBangla) bangla = await embedBanglaFont(doc);
+  const pages = doc.getPages();
+  for (const { pageNum, info, scale, lines } of results) {
+    if (!lines.length) continue;
+    const page = pages[pageNum - 1];
+    const Ti = invertTransform(info.transform);
+    page.pushOperators(pushGraphicsState(), setTextRenderingMode(TextRenderingMode.Invisible));
+    for (const line of lines) {
+      const bl = line.baseline;
+      const baseAt = (w, x) => bl && bl.x1 !== bl.x0 ? bl.y0 + (bl.y1 - bl.y0) * (x - bl.x0) / (bl.x1 - bl.x0) : w.y1 - (w.y1 - w.y0) * 0.2;
+      // one font size per line, from the tallest word above the baseline
+      let above = 0;
+      for (const w of line.words) above = Math.max(above, baseAt(w, w.x0) - w.y0);
+      // Bangla letters reach higher above the baseline than Latin capitals
+      const bn = line.words.some(w => Array.from(w.text).some(OCR.isBangla));
+      const size = Math.max(2, (above / scale) / (bn ? 1 : 0.75));
+      line.words.forEach((w, wi) => {
+        const p0 = applyT(Ti, w.x0 / scale, baseAt(w, w.x0) / scale), p1 = applyT(Ti, w.x1 / scale, baseAt(w, w.x1) / scale);
+        const dx = p1.x - p0.x, dy = p1.y - p0.y, width = Math.hypot(dx, dy);
+        if (width < 0.5) return;
+        const ux = dx / width, uy = dy / width, angle = Math.atan2(dy, dx) * 180 / Math.PI;
+        // split into runs of Bangla and other characters, each with its own font
+        const chars = Array.from(w.text), runs = [];
+        for (const ch of chars) {
+          const bn = !!bangla && OCR.isBangla(ch) && bangla.hasGlyph(ch);
+          const last = runs[runs.length - 1];
+          if (last && last.bn === bn) last.text += ch; else runs.push({ bn, text: ch });
+        }
+        let along = 0;
+        for (const r of runs) {
+          const n = Array.from(r.text).length;
+          const runW = width * n / chars.length;
+          const font = r.bn ? bangla : latin;
+          const text = r.bn ? r.text : G.toWinAnsi(r.text).text;
+          if (text) {
+            const natural = font.widthOfTextAtSize(text, size);
+            page.pushOperators(hScale(natural > 0 ? clamp(100 * runW / natural, 10, 1000) : 100));
+            page.drawText(text, { x: p0.x + ux * along, y: p0.y + uy * along, size, font, rotate: degrees(angle) });
+          }
+          along += runW;
+        }
+        // a real space character up to the next word, so copied and extracted text keeps its spaces
+        const next = line.words[wi + 1];
+        if (next) {
+          const q = applyT(Ti, next.x0 / scale, baseAt(next, next.x0) / scale);
+          const gap = (q.x - p1.x) * ux + (q.y - p1.y) * uy;
+          const natural = latin.widthOfTextAtSize(" ", size);
+          if (gap > 0.1 && natural > 0) {
+            page.pushOperators(hScale(clamp(100 * gap / natural, 10, 1000)));
+            page.drawText(" ", { x: p1.x, y: p1.y, size, font: latin, rotate: degrees(angle) });
+          }
+        }
+      });
+    }
+    page.pushOperators(hScale(100), popGraphicsState());
+  }
+}
+
+// After opening a file: point out OCR when the first page looks like a scan
+async function suggestOcrIfScanned() {
+  try {
+    if (!State.pdf || await pageHasText(1)) return;
+    const ops = await (await State.pdf.getPage(1)).getOperatorList();
+    const OPS = pdfjsLib.OPS;
+    if (ops.fnArray.some(f => f === OPS.paintImageXObject || f === OPS.paintInlineImageXObject || f === OPS.paintJpegXObject))
+      setStatus(`Opened ${State.fileName}. This looks like a scan: Tools → OCR makes its text searchable and copyable.`);
+  } catch {}
 }
 
 // =====================================================================
@@ -1456,6 +1738,7 @@ async function loadPdfBytes(bytes, fileName, filePath) {
   UI.renderRibbon(); UI.renderSidebar(); UI.closeRightPanel();
   await renderPage(1);
   setStatus(`Opened ${State.fileName}, ${pdf.numPages} page${pdf.numPages > 1 ? "s" : ""}` + (State.encrypted ? ". This file is password protected: you can mark it up, but saving needs an unlocked copy." : ""));
+  if (!State.encrypted) suggestOcrIfScanned();
   return true;
 }
 window.loadPdfBytes = loadPdfBytes;
@@ -2553,7 +2836,8 @@ function RIBBON_EDIT() {
     + styleControls();
 }
 function RIBBON_TOOLS() {
-  return group("Form Fields", toolBtn("form_text", "ab", "Text Field") + toolBtn("form_check", "☑", "Checkbox") + toolBtn("form_radio", "◉", "Radio") + toolBtn("form_signature", "✍", "Signature Box"))
+  return group("Text", ico("🔎", "OCR", "showOcrDialog()", "Recognise text in scanned pages, so you can search, highlight and copy it") + toolBtn("copytext", "⧉", "Copy Text", "Drag over text to copy it") + ico("📋", "Page Text", "copyPageText()", "Copy all the text on this page"))
+    + group("Form Fields", toolBtn("form_text", "ab", "Text Field") + toolBtn("form_check", "☑", "Checkbox") + toolBtn("form_radio", "◉", "Radio") + toolBtn("form_signature", "✍", "Signature Box"))
     + group("Security", ico("🔒", "Password", "showSecurityDialog()") + ico("🔓", "Remove Pwd", "removePassword()"))
     + group("Export", ico("🖼", "Export PNG", "exportAsImages()", "Every page as a PNG, with markups") + ico("📄", "Single Pages", "exportAsSinglePages()", "Every page as its own PDF, with markups") + ico("📊", "Markups CSV", "exportMarkupsCsv()", "List of markups and measurements"))
     + group("Output", ico("💾", "Save", "UI.savePdf()") + ico("🖨", "Print", "printPdf()", "Print with markups"));
