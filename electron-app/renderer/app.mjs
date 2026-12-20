@@ -5,6 +5,7 @@
 // The same geometry (see prims()) draws the screen SVG and the saved PDF.
 import * as pdfjsLib from "./pdf.min.mjs";
 import * as G from "./markup-geometry.mjs";
+import * as DA from "./drawing-audit.mjs";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "./pdf.worker.min.mjs";
 
 const pdfLibScript = document.createElement("script");
@@ -1900,6 +1901,199 @@ let OCR = null; // ./ocr.mjs, loaded on first use
 const OCR_MAX_SIDE = 4200; // pixels on the long side of the image sent to OCR (about 300 dpi for A4 and A3)
 let ocrRun = null;
 
+
+// =====================================================================
+// Drawing audit: printed text heights, line weights and layers, checked
+// against the sheet's paper size before printing. Results show in the
+// right panel; each finding jumps to its place on the drawing.
+// =====================================================================
+const AUDIT_DEFAULTS = { pages: "all", paper: "auto", heightMode: "cap", weights: "cad", minPrint: 0.13, custom: null };
+State.auditSettings = { ...AUDIT_DEFAULTS, ...JSON.parse(localStorage.getItem("opdf-audit") || "{}") };
+State.auditResult = null;
+const saveAuditSettings = () => localStorage.setItem("opdf-audit", JSON.stringify(State.auditSettings));
+const AUDIT_CATS = ["title", "dim", "note"];
+
+function auditRulesFor(paperId) {
+  const base = DA.presetRules(paperId || "A1");
+  const c = State.auditSettings.custom;
+  if (!c) return base;
+  for (const k of AUDIT_CATS) if (c[k]) base[k] = { ...base[k], min: +c[k].min, max: +c[k].max };
+  return base;
+}
+
+window.showAuditPanel = () => {
+  if (!State.pdf) { toast("Open a PDF first"); return; }
+  const st = State.auditSettings;
+  const paperId = st.paper === "auto" ? (DA.matchPaper(...pageSizeMm(State.currentPage))?.id || "A1") : st.paper;
+  const rules = auditRulesFor(paperId);
+  const sel = (id, opts, v) => `<select id="${id}" class="side-input">${opts.map(([k, l]) => `<option value="${k}" ${String(v) === String(k) ? "selected" : ""}>${l}</option>`).join("")}</select>`;
+  const html = `<div class="audit">
+    <p class="side-note">Checks text sizes, line weights and layers as they will print, so a CAD sheet can be fixed before plotting.</p>
+    <label>Pages</label>${sel("auPages", [["all", "All pages"], ["current", "This page only"]], st.pages)}
+    <label>Paper</label>${sel("auPaper", [["auto", "From the page size"], ...DA.PAPERS.map(p => [p.id, p.id])], st.paper)}
+    <label>Text height</label>${sel("auHeight", [["cap", "Capital height (as CAD sets it)"], ["font", "Font size"]], st.heightMode)}
+    <label>Printed height limits (mm) <a href="#" onclick="resetAuditLimits();return false;" class="small-link">reset</a></label>
+    <table class="audit-limits"><thead><tr><th></th><th>Min</th><th>Max</th></tr></thead><tbody>
+      ${AUDIT_CATS.map(k => `<tr><td>${rules[k].name}</td><td><input type="number" step="0.1" min="0" data-cat="${k}" data-lim="min" value="${rules[k].min}"></td><td><input type="number" step="0.5" min="0" data-cat="${k}" data-lim="max" value="${rules[k].max}"></td></tr>`).join("")}
+    </tbody></table>
+    <label>Allowed line weights</label>${sel("auWeights", [["cad", "AutoCAD lineweights"], ["iso", "ISO pens (0.13 to 2.0)"], ["any", "Any weight"]], st.weights)}
+    <label>Thinnest weight that prints well (mm)</label><input type="number" id="auMinPrint" class="side-input" step="0.01" min="0" value="${st.minPrint}">
+    <button class="panel-btn primary wide" id="auRun">Run audit</button>
+    <div id="auditOut">${State.auditResult ? auditResultHtml(State.auditResult) : ""}</div></div>`;
+  UI.openRightPanel("Drawing audit", html, "audit");
+  const body = document.getElementById("rightPanelBody");
+  const bind = (id, key, num) => { const el = document.getElementById(id); el.onchange = () => { st[key] = num ? +el.value : el.value; if (key === "paper") st.custom = null; saveAuditSettings(); if (key === "paper") window.showAuditPanel(); }; };
+  bind("auPages", "pages"); bind("auPaper", "paper"); bind("auHeight", "heightMode"); bind("auWeights", "weights"); bind("auMinPrint", "minPrint", true);
+  body.querySelectorAll("[data-cat]").forEach(inp => {
+    inp.onchange = () => {
+      const c = st.custom || Object.fromEntries(AUDIT_CATS.map(k => [k, { min: rules[k].min, max: rules[k].max }]));
+      c[inp.dataset.cat][inp.dataset.lim] = +inp.value;
+      st.custom = c; saveAuditSettings();
+    };
+  });
+  document.getElementById("auRun").onclick = () => runAudit();
+};
+window.resetAuditLimits = () => { State.auditSettings.custom = null; saveAuditSettings(); window.showAuditPanel(); };
+
+function pageSizeMm(n) {
+  const v = pageViewCache.get(n);
+  return v ? [v[0] * DA.MM_PER_PT, v[1] * DA.MM_PER_PT] : [0, 0];
+}
+const pageViewCache = new Map(); // page number -> [width, height] in points, unrotated
+
+// User space box -> display points box on the page
+function auditBox(box, info) {
+  if (!box) return null;
+  const pts = [[box[0], box[1]], [box[2], box[1]], [box[0], box[3]], [box[2], box[3]]].map(([x, y]) => DA.apply(info.transform, x, y));
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+}
+
+async function runAudit() {
+  const st = State.auditSettings;
+  const out = document.getElementById("auditOut");
+  const pages = st.pages === "current" ? [State.currentPage] : Array.from({ length: State.pdf.numPages }, (_, i) => i + 1);
+  const allowed = st.weights === "iso" ? DA.ISO_PENS : st.weights === "any" ? [] : DA.CAD_LINEWEIGHTS;
+  const layerName = (id) => (id && State.ocConfig?.getGroup?.(id)?.name) || (id ? "Layer " + id : "(no layer)");
+  const res = { pages: [], when: new Date(), docVersion: State.docVersion };
+  try {
+    for (const n of pages) {
+      if (out) out.innerHTML = `<p class="side-note">Checking page ${n} of ${State.pdf.numPages}…</p>`;
+      const page = await State.pdf.getPage(n);
+      const [x0, y0, x1, y1] = page.view;
+      const rot = page.rotate % 180;
+      pageViewCache.set(n, rot ? [y1 - y0, x1 - x0] : [x1 - x0, y1 - y0]);
+      const [wmm, hmm] = pageSizeMm(n);
+      const paper = st.paper === "auto" ? DA.matchPaper(wmm, hmm) : DA.PAPERS.find(p => p.id === st.paper);
+      const ol = await page.getOperatorList();
+      const raw = DA.analyzeOperatorList(ol, pdfjsLib.OPS);
+      const rep = DA.auditPage(raw, { rules: auditRulesFor(paper?.id), capRatio: st.heightMode === "font" ? 1 : 0.716, allowedWeights: allowed, minPrint: st.minPrint, layerName });
+      const info = await getPageInfo(n);
+      for (const t of rep.texts) t.dbox = auditBox(t.box, info);
+      for (const w of rep.weights) w.dboxes = w.boxes.map(b => auditBox(b, info));
+      res.pages.push({ n, wmm, hmm, paper: paper?.id || null, rules: auditRulesFor(paper?.id), ...rep });
+    }
+  } catch (err) { console.error(err); if (out) out.innerHTML = `<p class="side-note">The audit stopped: ${escHtml(err.message)}</p>`; return; }
+  State.auditResult = res;
+  if (out) out.innerHTML = auditResultHtml(res);
+  const f = auditFindings(res);
+  setStatus(`Drawing audit: ${f.texts.length} text and ${f.weights.length} line weight finding${f.texts.length + f.weights.length === 1 ? "" : "s"}`);
+}
+window.runAudit = runAudit;
+
+function auditFindings(res) {
+  const texts = [], weights = [];
+  for (const p of res.pages) {
+    p.texts.forEach((t, i) => { if (t.status !== "ok") texts.push({ p, t, i }); });
+    p.weights.forEach((w, i) => { if (w.status !== "ok") weights.push({ p, w, i }); });
+  }
+  return { texts, weights };
+}
+
+function auditResultHtml(res) {
+  const f = auditFindings(res);
+  const nText = res.pages.reduce((s, p) => s + p.texts.length, 0), nLines = res.pages.reduce((s, p) => s + p.weights.reduce((a, w) => a + w.count, 0), 0);
+  const chip = (n, label, bad) => `<span class="au-chip ${n && bad ? "bad" : "good"}">${n} ${label}</span>`;
+  let h = `<div class="au-summary">${chip(f.texts.filter(x => x.t.status === "small").length, "text too small", true)}${chip(f.texts.filter(x => x.t.status === "big").length, "text too big", true)}${chip(f.weights.length, "line weight issues", true)}</div>`;
+  h += `<p class="side-note">${res.pages.length} page${res.pages.length === 1 ? "" : "s"}, ${nText} text items, ${nLines} lines. ${res.pages.map(p => `Page ${p.n}: ${p.paper || "custom size"} (${Math.round(p.wmm)} × ${Math.round(p.hmm)} mm)`).join(", ")}.</p>`;
+  if (!nText && nLines) h += `<p class="side-note warn">No real text was found. AutoCAD may have drawn SHX text as lines, which can't be measured. Plot with TrueType fonts, or turn on PDFSHX, to check text sizes.</p>`;
+  if (res.docVersion !== State.docVersion) h += `<p class="side-note warn">The document has changed since this audit. Run it again.</p>`;
+  // text sizes by category
+  const cats = {};
+  for (const p of res.pages) for (const t of p.texts) { const c = cats[t.cat] || (cats[t.cat] = { n: 0, small: 0, big: 0, heights: new Map(), rule: p.rules[t.cat] }); c.n++; if (t.status === "small") c.small++; if (t.status === "big") c.big++; c.heights.set(t.hmm, (c.heights.get(t.hmm) || 0) + 1); }
+  h += `<h4>Text sizes</h4><table class="au-table"><thead><tr><th>Kind</th><th>Limit</th><th>Items</th><th>Small</th><th>Big</th></tr></thead><tbody>${AUDIT_CATS.filter(k => cats[k]).map(k => `<tr><td>${cats[k].rule.name}</td><td>${cats[k].rule.min}–${cats[k].rule.max}</td><td>${cats[k].n}</td><td class="${cats[k].small ? "bad" : ""}">${cats[k].small}</td><td class="${cats[k].big ? "bad" : ""}">${cats[k].big}</td></tr>`).join("")}</tbody></table>`;
+  for (const k of AUDIT_CATS.filter(k => cats[k])) h += `<p class="side-note">${cats[k].rule.name}: ${[...cats[k].heights.entries()].sort((a, b) => a[0] - b[0]).map(([v, n]) => `${v} mm ×${n}`).join(", ")}</p>`;
+  if (f.texts.length) {
+    h += `<div class="au-list">${f.texts.slice(0, 300).map(({ p, t, i }) => `<div class="au-item" onclick="auditGo(${p.n},'t',${i})"><span class="au-tag ${t.status}">${t.hmm} mm</span><span class="au-txt">${escHtml(t.str.slice(0, 40))}</span><span class="au-why">p.${p.n} · ${escHtml(t.why)}${t.layerName && t.layerName !== "(no layer)" ? " · " + escHtml(t.layerName) : ""}</span></div>`).join("")}${f.texts.length > 300 ? `<p class="side-note">and ${f.texts.length - 300} more (all are in the CSV)</p>` : ""}</div>`;
+  }
+  // line weights
+  const wmap = new Map();
+  for (const p of res.pages) for (const [i, w] of p.weights.entries()) { const e = wmap.get(w.width) || { ...w, count: 0, layers: new Set(), refs: [] }; e.count += w.count; w.layers.forEach(l => e.layers.add(l)); e.refs.push([p.n, i]); wmap.set(w.width, e); }
+  const ws = [...wmap.values()].sort((a, b) => a.width - b.width);
+  h += `<h4>Line weights</h4><table class="au-table"><thead><tr><th>Width</th><th>Lines</th><th>Check</th></tr></thead><tbody>${ws.map(w => `<tr class="au-row" onclick="auditGo(${w.refs[0][0]},'w',${w.refs[0][1]})" title="Layers: ${escHtml([...w.layers].join(", "))}"><td>${w.width === 0 ? "0 (hairline)" : w.width.toFixed(2) + " mm"}</td><td>${w.count}</td><td class="${w.status === "ok" ? "" : "bad"}">${w.status === "ok" ? "OK" : escHtml(w.why)}</td></tr>`).join("")}</tbody></table>`;
+  // layers
+  const lmap = new Map();
+  for (const p of res.pages) for (const l of p.layers) { const e = lmap.get(l.name) || { name: l.name, texts: 0, strokes: 0, weights: new Set(), heights: new Set() }; e.texts += l.texts; e.strokes += l.strokes; l.weights.forEach(v => e.weights.add(v)); l.heights.forEach(v => e.heights.add(v)); lmap.set(l.name, e); }
+  const ls = [...lmap.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const hidden = new Set((State.layers || []).filter(l => !l.visible).map(l => l.name));
+  h += `<h4>Layers: ${ls.filter(l => l.name !== "(no layer)").length}</h4>`;
+  if (!State.layers?.length) h += `<p class="side-note">This PDF has no layers. In AutoCAD, tick "Include layer information" in the PDF options to keep them.</p>`;
+  h += `<table class="au-table"><thead><tr><th>Layer</th><th>Text</th><th>Lines</th><th>Weights (mm)</th></tr></thead><tbody>${ls.map(l => `<tr><td>${escHtml(l.name)}${hidden.has(l.name) ? ' <span class="au-tag">hidden</span>' : ""}</td><td>${l.texts}</td><td>${l.strokes}</td><td class="${l.weights.size > 1 ? "warn" : ""}" title="${l.weights.size > 1 ? "More than one line weight on this layer" : ""}">${[...l.weights].sort((a, b) => a - b).map(v => v.toFixed(2)).join(", ")}</td></tr>`).join("")}</tbody></table>`;
+  h += `<div class="au-actions"><button class="panel-btn" onclick="auditMarkIssues()" ${f.texts.length + f.weights.length ? "" : "disabled"}>Mark issues on the drawing</button><button class="panel-btn" onclick="auditExportCsv()">Export CSV</button></div>`;
+  return h;
+}
+
+// Jump to a finding and flash a box around it
+window.auditGo = async (n, kind, i) => {
+  const p = State.auditResult?.pages.find(x => x.n === n); if (!p) return;
+  const box = kind === "t" ? p.texts[i]?.dbox : p.weights[i]?.dboxes?.[0];
+  await goToPage(n); await drawPage(n);
+  if (!box) return;
+  const cont = document.querySelector(`.page-wrap[data-page-num="${n}"] .page-container`);
+  if (!cont) return;
+  const z = State.zoom, pad = 4;
+  const el = document.createElement("div");
+  el.className = "audit-flash";
+  Object.assign(el.style, { left: (box.x * z - pad) + "px", top: (box.y * z - pad) + "px", width: (box.w * z + pad * 2) + "px", height: (box.h * z + pad * 2) + "px" });
+  cont.appendChild(el);
+  el.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
+  setTimeout(() => el.remove(), 3000);
+};
+
+// Turn the findings into Text size marks, so they print and can be sent back
+window.auditMarkIssues = () => {
+  const res = State.auditResult; if (!res) return;
+  if (res.docVersion !== State.docVersion) { toast("The document has changed. Run the audit again first."); return; }
+  const f = auditFindings(res);
+  let n = 0;
+  snapshot();
+  for (const { p, t } of f.texts) {
+    if (!t.dbox) continue;
+    const pad = 2;
+    const a = newAnn("textsize", p.n, { x: t.dbox.x - pad, y: t.dbox.y - pad, width: t.dbox.w + pad * 2, height: t.dbox.h + pad * 2, fill: null, fontSize: 7, dash: "dashed", strokeWidth: 1, label: `${t.hmm} mm, ${t.why}`, color: t.status === "small" ? "#dc2626" : "#c026d3" });
+    State.annotations[a.id] = a; n++;
+  }
+  for (const { p, w } of f.weights) {
+    for (const b of (w.dboxes || []).slice(0, 5)) {
+      if (!b) continue;
+      const a = newAnn("textsize", p.n, { x: b.x - 3, y: b.y - 3, width: b.w + 6, height: b.h + 6, fill: null, fontSize: 7, dash: "dashed", strokeWidth: 1, label: `Line ${w.width.toFixed(2)} mm: ${w.why}`, color: "#ea580c" });
+      State.annotations[a.id] = a; n++;
+    }
+  }
+  markDirty(); refreshAnnotations(); UI.renderSidebarIfList();
+  toast(`${n} mark${n === 1 ? "" : "s"} added. Undo (Ctrl+Z) removes them all.`);
+};
+
+window.auditExportCsv = () => {
+  const res = State.auditResult; if (!res) return;
+  const rows = [["Page", "Paper", "Check", "Item", "Layer", "Value", "Limit", "Result", "Why"]];
+  for (const p of res.pages) {
+    for (const t of p.texts) rows.push([p.n, p.paper || "", "Text height", t.str, t.layerName, t.hmm + " mm", `${p.rules[t.cat].min}–${p.rules[t.cat].max} mm (${p.rules[t.cat].name})`, t.status, t.why]);
+    for (const w of p.weights) rows.push([p.n, p.paper || "", "Line weight", `${w.count} lines`, [...w.layers].join("; "), w.width.toFixed(2) + " mm", "", w.status, w.why]);
+  }
+  saveTextFile("\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n") + "\r\n", baseName() + "-drawing-audit.csv", "text/csv");
+};
+
 window.showOcrDialog = () => {
   if (!State.pdf) return;
   if (State.encrypted) { toast("This PDF is password protected, so OCR can't add text to it. Save an unlocked copy first."); return; }
@@ -3440,7 +3634,8 @@ const engIcon = (k) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="no
 function RIBBON_ENGINEERING() {
   const sym = (k, icon, l, t) => `<button class="rbtn ${State.activeTool === "sym_" + k ? "active" : ""}" data-tool="sym_${k}" title="${escHtml(t || l)}"><span class="icon">${icon}</span><span class="text">${l}</span></button>`;
   const eng = (tool, l, t) => toolBtn(tool, engIcon(tool), l, t);
-  return group("Rebar", eng("bar_straight", "Straight", "Straight bar: click both ends") + eng("bar_l", "L bend", "Bar with a 90° bend: click the start, then the bent end")
+  return group("Audit", ico("📐", "Drawing Audit", "showAuditPanel()", "Check text sizes, line weights and layers before printing"))
+    + group("Rebar", eng("bar_straight", "Straight", "Straight bar: click both ends") + eng("bar_l", "L bend", "Bar with a 90° bend: click the start, then the bent end")
       + eng("bar_135", "135° hook", "Bar with a 135° hook at the end") + eng("bar_u", "U bar", "U bar: click both ends")
       + eng("bar_lap", "Lap", "Lap splice: click both ends of the lap") + eng("stirrup", "Stirrup", "Stirrup or tie: drag around the bars"), "compact")
     + group("Text review", eng("movetext", "Move text", "Box the text, then click where it should go") + eng("textsize", "Text size", "Box text whose size is wrong and note the right size")
@@ -3472,7 +3667,8 @@ function RIBBON_EDIT() {
     + styleControls();
 }
 function RIBBON_TOOLS() {
-  return group("Text", ico("🔎", "OCR", "showOcrDialog()", "Recognise text in scanned pages, so you can search, highlight and copy it") + toolBtn("copytext", "⧉", "Copy Text", "Drag over text to copy it") + ico("📋", "Page Text", "copyPageText()", "Copy all the text on this page"))
+  return group("Check", ico("📐", "Drawing Audit", "showAuditPanel()", "Check text sizes, line weights and layers before printing"))
+    + group("Text", ico("🔎", "OCR", "showOcrDialog()", "Recognise text in scanned pages, so you can search, highlight and copy it") + toolBtn("copytext", "⧉", "Copy Text", "Drag over text to copy it") + ico("📋", "Page Text", "copyPageText()", "Copy all the text on this page"))
     + group("Form Fields", toolBtn("form_text", "ab", "Text Field") + toolBtn("form_check", "☑", "Checkbox") + toolBtn("form_radio", "◉", "Radio") + toolBtn("form_signature", "✍", "Signature Box"))
     + group("Security", ico("🔒", "Password", "showSecurityDialog()") + ico("🔓", "Remove Pwd", "removePassword()"))
     + group("Export", ico("🖼", "Export PNG", "exportAsImages()", "Every page as a PNG, with markups") + ico("📄", "Single Pages", "exportAsSinglePages()", "Every page as its own PDF, with markups") + ico("📊", "Markups CSV", "exportMarkupsCsv()", "List of markups and measurements"))
