@@ -13,7 +13,7 @@ pdfLibScript.src = "./pdf-lib.min.js";
 document.head.appendChild(pdfLibScript);
 await new Promise((resolve, reject) => { pdfLibScript.onload = resolve; pdfLibScript.onerror = reject; });
 
-const APP_VERSION = "2.3.1";
+const APP_VERSION = "2.4.0";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
@@ -349,7 +349,7 @@ function prims(a, z, opts = {}) {
     }
     case "text": {
       const size = a.fontSize || 12, pad = 2;
-      if (a.fill) { const fc = parseColor(a.fill); P.push({ t: "path", d: B().rect(a.x, a.y, a.width, a.height).toString(), fill: fc.hex, fo: fc.a * op }); }
+      if (a.fill) { const fc = parseColor(a.fill), ct = a.coverTop || 0; P.push({ t: "path", d: B().rect(a.x, a.y - ct, a.width, a.height + ct).toString(), fill: fc.hex, fo: fc.a * op }); }
       if (a.border) P.push({ t: "path", d: B().rect(a.x, a.y, a.width, a.height).toString(), stroke: color, sw: Math.max(0.5, swPt * 0.5) * z, so: op });
       const lines = wrapLines(a.text || "", size, Math.max(10, a.width - pad * 2), a.bold, a.italic);
       if (a.text) P.push({ t: "text", x: (a.x + pad) * z, y: (a.y + pad) * z, angle: 0, lines, size: size * z, bold: !!a.bold, italic: !!a.italic, color, opacity: op, align: "left", editId: a.id });
@@ -1441,6 +1441,11 @@ function openTextEditor(id, layer) {
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
 }
 function fitTextHeight(a) {
+  // an edited line of the PDF grows sideways, like the line it replaces, instead of wrapping
+  if (a.editOf) {
+    const longest = Math.max(0, ...String(a.text || "").split("\n").map(l => textWidth(l, a.fontSize || 12, a.bold, a.italic)));
+    a.width = Math.max(a.width, longest + 2 * 2 + 3);
+  }
   const r = editRect(a), size = a.fontSize || 12;
   const n = Math.max(1, wrapLines(a.text || "", size, Math.max(10, r.w - r.pad * 2), a.bold, a.italic).length);
   const need = n * size * LINE_H + r.pad * 2 + 1;
@@ -1457,7 +1462,7 @@ function stopEditing() {
   const id = State.editingId; if (!id) return;
   State.editingId = null;
   const a = State.annotations[id];
-  if (a && a.kind === "text" && !(a.text || "").trim()) { delete State.annotations[id]; if (State.selectedAnnotationId === id) State.selectedAnnotationId = null; }
+  if (a && a.kind === "text" && !a.editOf && !(a.text || "").trim()) { delete State.annotations[id]; if (State.selectedAnnotationId === id) State.selectedAnnotationId = null; }
   refreshAnnotations();
   UI.renderSidebarIfList();
 }
@@ -1556,7 +1561,7 @@ function cursorFor(tool) {
   if (tool === "hand") return "grab";
   if (tool === "select") return "default";
   if (tool === "eraser") return "not-allowed";
-  if (tool === "text" || tool === "textselect") return "text";
+  if (tool === "text" || tool === "textselect" || tool === "edittext") return "text";
   return "crosshair";
 }
 
@@ -1567,7 +1572,8 @@ const TOOL_HINTS = {
   eraser: "Click a markup to delete it.",
   copytext: "Drag over text to copy it. Works on scans after OCR.",
   highlight: "Drag over text to highlight it.", underline: "Drag over text to underline it.", strike: "Drag over text to strike it through.",
-  text: "Click to place a text box, or drag to size it.", callout: "Press at the point to mark and drag to where the text box goes.",
+  text: "Click to place a text box, or drag to size it.",
+  edittext: "Click a line of text on the page to change it. The old words are covered in white and your new text goes on top.", callout: "Press at the point to mark and drag to where the text box goes.",
   sticky: "Click to place a sticky note.",
   freehand: "Drag to draw.", rect: "Drag to draw a rectangle.", ellipse: "Drag to draw an ellipse.", cloud: "Drag to draw a cloud.",
   cloud_review: "Drag a cloud around the issue, then type the comment.",
@@ -1840,6 +1846,14 @@ function attachToolHandlers(container, pageNum) {
     if (tool === "freehand") {
       drag = { mode: "free", pts: [raw] };
       layer.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (tool === "edittext") {
+      editTextAnnAt(pageNum, raw).then(a => {
+        if (!a) { toast("No text there. Click on a line of text in the PDF. On a scan, run OCR first."); return; }
+        setActiveTool("select");
+        addAnnotation(a, { edit: true });
+      });
       return;
     }
     if (tool === "sticky") {
@@ -2118,6 +2132,82 @@ async function pageTextBoxes(pageNum) {
   return out;
 }
 
+// Edit Text: a white text box over the line that was clicked, holding the same words to change.
+// The original stays in the PDF underneath; the box covers it when the file is saved.
+async function editTextAnnAt(pageNum, pt) {
+  const tol = 1.5;
+  const boxes = await pageTextBoxes(pageNum);
+  const hits = boxes.filter(b => b.str.trim() && pt.x >= b.x - tol && pt.x <= b.x + b.w + tol && pt.y >= b.y - tol && pt.y <= b.y + b.h + tol);
+  if (!hits.length) return null;
+  const hit = hits.sort((p, q) => p.w * p.h - q.w * q.h)[0];
+  // CAD and Word often split one line into pieces (10'-8, then a stacked 1 over 2, then "); join the pieces on the same line
+  const same = boxes.filter(q => q.str.trim() && Math.abs(q.h - hit.h) < hit.h * 0.25 && Math.abs(q.y - hit.y) < hit.h * 0.45);
+  const parts = [hit];
+  let x0 = hit.x, x1 = hit.x + hit.w;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const q of same) {
+      if (parts.includes(q)) continue;
+      const gap = q.x >= x1 ? q.x - x1 : q.x + q.w <= x0 ? x0 - (q.x + q.w) : 0;
+      if (gap > hit.h * 0.6) continue;
+      parts.push(q); x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x + q.w); grew = true;
+    }
+  }
+  parts.sort((p, q) => p.x - q.x);
+  let str = "";
+  for (let k = 0; k < parts.length; k++) {
+    const q = parts[k], up = q.y < hit.y - hit.h * 0.2, next = parts[k + 1];
+    // a stacked fraction: a raised number followed by a lowered one
+    if (up && next && next.y > hit.y + hit.h * 0.2 && /^\d+$/.test(q.str.trim()) && /^\d+$/.test(next.str.trim())) {
+      str += (str && !/\s$/.test(str) ? " " : "") + q.str.trim() + "/" + next.str.trim(); k++; continue;
+    }
+    const prev = parts[k - 1];
+    if (prev && q.x - (prev.x + prev.w) > hit.h * 0.15 && !/\s$/.test(str)) str += " ";
+    str += q.str;
+  }
+  const ys = parts.map(q => q.y);
+  const b = { str, x: x0, y: hit.y, w: x1 - x0, h: hit.h, top: Math.min(...ys), bottom: Math.max(...parts.map(q => q.y + q.h)) };
+  if (b.h > b.w * 1.5 && b.str.trim().length > 1) { toast("Edit Text works on level text. Use a text box for turned text."); return null; }
+  const fs = Math.max(4, Math.round(b.h / 1.17 * 10) / 10); // the box runs from 0.22 below the baseline to 0.95 above
+  const pad = 2;
+  // the old baseline is 0.95 font sizes below the box's top; the text box draws its first baseline at pad + BASELINE sizes
+  const top = b.y + (0.95 - BASELINE) * fs - pad;
+  const a = newAnn("text", pageNum, { x: b.x - pad - 1, y: top, width: b.w + pad * 2 + 6, height: Math.max(fs * LINE_H + pad * 2 + 1, b.bottom + 1 - top), fontSize: fs, text: b.str.trim(), bold: false, italic: false, dash: "solid", fill: "#ffffff", border: false, color: inkColorIn(pageNum, b) });
+  a.editOf = b.str.trim();
+  // white above the box too, where raised pieces such as the top of a stacked fraction reach
+  if (b.top - 1 < top) a.coverTop = top - (b.top - 1);
+  return a;
+}
+window.editTextAnnAt = editTextAnnAt;
+
+// The colour of the letters inside a box (display points), read from the drawn page: the most common non-white colour
+function inkColorIn(pageNum, b) {
+  const cv = document.querySelector(`.page-wrap[data-page-num="${pageNum}"] canvas`);
+  if (!cv || !cv.width) return "#000000";
+  const sx = cv.width / (cv.clientWidth || cv.width) * State.zoom;
+  const x = Math.max(0, Math.floor(b.x * sx)), y = Math.max(0, Math.floor(b.y * sx));
+  const w = Math.min(cv.width - x, Math.ceil(b.w * sx)), h = Math.min(cv.height - y, Math.ceil(b.h * sx));
+  if (w < 1 || h < 1) return "#000000";
+  let data;
+  try { data = cv.getContext("2d").getImageData(x, y, w, h).data; } catch { return "#000000"; }
+  const counts = new Map();
+  for (let i = 0; i < data.length; i += 4) {
+    const r = data[i], g = data[i + 1], bl = data[i + 2];
+    if (r + g + bl > 600) continue; // paper and the faint edges of letters
+    const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (bl >> 5);
+    const c = counts.get(key) || { n: 0, r: 0, g: 0, b: 0 };
+    c.n++; c.r += r; c.g += g; c.b += bl; counts.set(key, c);
+  }
+  // the letters' own colour is the darkest of the common colours; lighter ones are their smoothed edges
+  const most = Math.max(0, ...[...counts.values()].map(c => c.n));
+  let best = null;
+  for (const c of counts.values()) if (c.n >= most * 0.15 && (!best || (c.r + c.g + c.b) / c.n < (best.r + best.g + best.b) / best.n)) best = c;
+  if (!best) return "#000000";
+  const hex = (v) => Math.round(v / best.n).toString(16).padStart(2, "0");
+  return "#" + hex(best.r) + hex(best.g) + hex(best.b);
+}
+window.pageTextBoxes = pageTextBoxes;
+
 // The text inside a rectangle (display points), in reading order
 async function getTextInRect(pageNum, x, y, w, h) {
   const hits = [];
@@ -2185,7 +2275,7 @@ let ocrRun = null;
 // against the sheet's paper size before printing. Results show in the
 // right panel; each finding jumps to its place on the drawing.
 // =====================================================================
-const AUDIT_DEFAULTS = { pages: "all", paper: "auto", heightMode: "cap", weights: "cad", minPrint: 0.13, custom: null };
+const AUDIT_DEFAULTS = { pages: "all", paper: "auto", heightMode: "cap", weights: "cad", minPrint: 0.13, custom: null, scans: "ocr" };
 State.auditSettings = { ...AUDIT_DEFAULTS, ...JSON.parse(localStorage.getItem("opdf-audit") || "{}") };
 State.auditResult = null;
 const saveAuditSettings = () => localStorage.setItem("opdf-audit", JSON.stringify(State.auditSettings));
@@ -2216,12 +2306,13 @@ window.showAuditPanel = () => {
     </tbody></table>
     <label>Allowed line weights</label>${sel("auWeights", [["cad", "AutoCAD lineweights"], ["iso", "ISO pens (0.13 to 2.0)"], ["any", "Any weight"]], st.weights)}
     <label>Thinnest weight that prints well (mm)</label><input type="number" id="auMinPrint" class="side-input" step="0.01" min="0" value="${st.minPrint}">
+    <label>Scanned pages</label>${sel("auScans", [["ocr", "Read the text with OCR"], ["skip", "Skip"]], st.scans)}
     <button class="panel-btn primary wide" id="auRun">Run audit</button>
     <div id="auditOut">${State.auditResult ? auditResultHtml(State.auditResult) : ""}</div></div>`;
   UI.openRightPanel("Drawing audit", html, "audit");
   const body = document.getElementById("rightPanelBody");
   const bind = (id, key, num) => { const el = document.getElementById(id); el.onchange = () => { st[key] = num ? +el.value : el.value; if (key === "paper") st.custom = null; saveAuditSettings(); if (key === "paper") window.showAuditPanel(); }; };
-  bind("auPages", "pages"); bind("auPaper", "paper"); bind("auHeight", "heightMode"); bind("auWeights", "weights"); bind("auMinPrint", "minPrint", true);
+  bind("auPages", "pages"); bind("auPaper", "paper"); bind("auHeight", "heightMode"); bind("auWeights", "weights"); bind("auMinPrint", "minPrint", true); bind("auScans", "scans");
   body.querySelectorAll("[data-cat]").forEach(inp => {
     inp.onchange = () => {
       const c = st.custom || Object.fromEntries(AUDIT_CATS.map(k => [k, { min: rules[k].min, max: rules[k].max }]));
@@ -2265,9 +2356,14 @@ async function runAudit() {
       const paper = st.paper === "auto" ? DA.matchPaper(wmm, hmm) : DA.PAPERS.find(p => p.id === st.paper);
       const ol = await page.getOperatorList();
       const raw = DA.analyzeOperatorList(ol, pdfjsLib.OPS);
+      // a scan has pictures but no visible text: read its text with OCR and measure the word boxes
+      if (st.scans !== "skip" && raw.images && !raw.texts.length) {
+        if (out) out.innerHTML = `<p class="side-note">Page ${n} is a scan. Reading its text…</p>`;
+        raw.texts = await auditOcrPage(page, n, (p) => { if (out) out.innerHTML = `<p class="side-note">Page ${n} is a scan. Reading its text… ${Math.round(p * 100)}%</p>`; });
+      }
       const rep = DA.auditPage(raw, { rules: auditRulesFor(paper?.id), capRatio: st.heightMode === "font" ? 1 : 0.716, allowedWeights: allowed, minPrint: st.minPrint, layerName });
       const info = await getPageInfo(n);
-      for (const t of rep.texts) t.dbox = auditBox(t.box, info);
+      for (const t of rep.texts) t.dbox = t.dbox || auditBox(t.box, info);
       for (const w of rep.weights) w.dboxes = w.boxes.map(b => auditBox(b, info));
       res.pages.push({ n, wmm, hmm, paper: paper?.id || null, rules: auditRulesFor(paper?.id), ...rep });
     }
@@ -2278,6 +2374,24 @@ async function runAudit() {
   setStatus(`Drawing audit: ${f.texts.length} text and ${f.weights.length} line weight finding${f.texts.length + f.weights.length === 1 ? "" : "s"}`);
 }
 window.runAudit = runAudit;
+
+const AUDIT_OCR_MAX_SIDE = 6600;
+async function auditOcrPage(page, n, progress) {
+  if (!OCR) OCR = await import("./ocr.mjs");
+  const info = await getPageInfo(n);
+  // drawings carry small text, so read them sharper than ordinary OCR does (about 300 dpi on A3)
+  const scale = Math.min(300 / 72, AUDIT_OCR_MAX_SIDE / Math.max(info.w, info.h));
+  const vp = page.getViewport({ scale });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(vp.width); canvas.height = Math.round(vp.height);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: ctx, viewport: vp, intent: "print" }).promise;
+  try {
+    const lines = await OCR.recognize(canvas, "eng", (s, p) => progress(s === "recognizing text" ? p : 0), { sparse: true });
+    return DA.ocrLinesToTexts(lines, scale);
+  } finally { canvas.width = canvas.height = 0; }
+}
 
 function auditFindings(res) {
   const texts = [], weights = [];
@@ -2294,8 +2408,10 @@ function auditResultHtml(res) {
   const chip = (n, label, bad) => `<span class="au-chip ${n && bad ? "bad" : "good"}">${n} ${label}</span>`;
   let h = `<div class="au-summary">${chip(f.texts.filter(x => x.t.status === "small").length, "text too small", true)}${chip(f.texts.filter(x => x.t.status === "big").length, "text too big", true)}${chip(f.weights.length, "line weight issues", true)}</div>`;
   h += `<p class="side-note">${res.pages.length} page${res.pages.length === 1 ? "" : "s"}, ${nText} text items, ${nLines} lines. ${res.pages.map(p => `Page ${p.n}: ${p.paper || "custom size"} (${Math.round(p.wmm)} × ${Math.round(p.hmm)} mm)`).join(", ")}.</p>`;
+  const ocrPages = res.pages.filter(p => p.ocr);
+  if (ocrPages.length) h += `<p class="side-note warn">${ocrPages.length === res.pages.length ? (res.pages.length === 1 ? "This page is a scan" : "These pages are scans") : `Page${ocrPages.length === 1 ? "" : "s"} ${ocrPages.map(p => p.n).join(", ")} ${ocrPages.length === 1 ? "is a scan" : "are scans"}`}, so text heights were read from the picture with OCR. They are estimates, good to about 0.2 mm, and small or faint text may be missed. Line weights can't be measured on a scan.</p>`;
   const scans = res.pages.filter(p => !p.texts.length && !p.weights.length && p.images);
-  if (scans.length) h += `<p class="side-note warn">${scans.length === res.pages.length ? (res.pages.length === 1 ? "This page is" : "These pages are") : `Page${scans.length === 1 ? "" : "s"} ${scans.map(p => p.n).join(", ")} ${scans.length === 1 ? "is" : "are"}`} a scanned image, so there is no real text or line work to measure. The audit reads PDFs plotted straight from CAD (AutoCAD's Plot to PDF or DWG to PDF), not scans or PDFs printed through a scanner.</p>`;
+  if (scans.length) h += `<p class="side-note warn">${scans.length === res.pages.length ? (res.pages.length === 1 ? "This page is" : "These pages are") : `Page${scans.length === 1 ? "" : "s"} ${scans.map(p => p.n).join(", ")} ${scans.length === 1 ? "is" : "are"}`} a scanned image with no text the audit could read.${State.auditSettings.scans === "skip" ? " Choose \"Read the text with OCR\" under Scanned pages to measure its text." : " OCR found no clear text on it."}</p>`;
   if (!nText && nLines) h += `<p class="side-note warn">No real text was found. AutoCAD may have drawn SHX text as lines, which can't be measured. Plot with TrueType fonts, or turn on PDFSHX, to check text sizes.</p>`;
   if (res.docVersion !== State.docVersion) h += `<p class="side-note warn">The document has changed since this audit. Run it again.</p>`;
   // text sizes by category
@@ -3892,7 +4008,7 @@ function RIBBON_HOME() {
 }
 function RIBBON_ANNOTATE() {
   return group("Text Markup", toolBtn("highlight", "🖍", "Highlight", "Highlight (U)") + toolBtn("underline", "U̲", "Underline", "Underline (W)") + toolBtn("strike", "S̶", "Strike", "Strikethrough (S)"))
-    + group("Notes", toolBtn("sticky", "📝", "Sticky Note", "Sticky note (N)") + toolBtn("text", "T", "Text Box", "Text box (T)") + toolBtn("callout", "↖T", "Callout", "Callout with leader (K)"))
+    + group("Notes", toolBtn("sticky", "📝", "Sticky Note", "Sticky note (N)") + toolBtn("text", "T", "Text Box", "Text box (T)") + toolBtn("edittext", "✎T", "Edit Text", "Click text on the page to change it") + toolBtn("callout", "↖T", "Callout", "Callout with leader (K)"))
     + group("Design Review", toolBtn("cloud_review", "☁", "Review Cloud", "Cloud with an issue number and comment (D)") + toolBtn("cloud", "☁", "Cloud", "Cloud only (C)") + ico("📋", "Review List", "showReviewList()") + ico("📊", "Export CSV", "exportReviewList('csv')", "Export the review list as CSV"))
     + group("Stamps", stampPicker())
     + styleControls();
@@ -3969,7 +4085,7 @@ function RIBBON_PAGE() {
     + group("Operations", ico("✂️", "Split", "showSplitDialog()") + ico("🔗", "Merge", "showMergeDialog()") + ico("🔲", "Crop", "showCropDialog()") + ico("🖼", "Images to PDF", "showImagesToPdfDialog()", "Make a PDF from images, or add them as pages"));
 }
 function RIBBON_EDIT() {
-  return group("Add", toolBtn("text", "T", "Add Text") + ico("⬜", "Whiteout", "addWhiteout()", "Add a white box to cover content") + ico("🖼", "Image", "addImage()", "Place an image (PNG or JPG)") + ico("✍", "Signature", "showSignatureDialog()", "Draw, type or load your signature and place it"))
+  return group("Add", toolBtn("text", "T", "Add Text") + toolBtn("edittext", "✎T", "Edit Text", "Click text on the page to change it") + ico("⬜", "Whiteout", "addWhiteout()", "Add a white box to cover content") + ico("🖼", "Image", "addImage()", "Place an image (PNG or JPG)") + ico("✍", "Signature", "showSignatureDialog()", "Draw, type or load your signature and place it"))
     + group("Pages", ico("📄", "Blank Page", "showBlankPageDialog()", "Insert blank pages") + ico("🖼", "Images to PDF", "showImagesToPdfDialog()", "Make a PDF from images, or add them as pages"))
     + group("Document", ico("ℹ", "Properties", "editMetadata()", "Title, author, subject, keywords"))
     + styleControls();

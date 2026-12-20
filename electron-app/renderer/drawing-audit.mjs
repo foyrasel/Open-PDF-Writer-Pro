@@ -78,16 +78,18 @@ export const mul = (m, n) => [
 ];
 export const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 const ID = [1, 0, 0, 1, 0, 0];
+// pdf.js passes a matrix either as six numbers or as one typed array of six
+const matArg = (args) => (args && args.length === 1 && args[0] && args[0].length === 6 ? Array.from(args[0]) : Array.from(args || ID));
 
 // Walk a pdf.js operator list. Returns text runs (with their printed font
 // size in points and box in PDF user space) and stroked paths (with printed
 // width in points), each tagged with the optional content (layer) id it is in.
 export function analyzeOperatorList(ol, OPS) {
   const texts = [], strokes = [];
-  let images = 0;
+  let images = 0, hidden = 0;
   const IMAGES = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObjectGroup, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask].filter(v => v !== undefined));
   const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter(v => v !== undefined));
-  let g = { ctm: ID, lw: 1, fontSize: 0, hscale: 1, cs: 0, ws: 0, rise: 0, leading: 0 };
+  let g = { ctm: ID, lw: 1, fontSize: 0, hscale: 1, cs: 0, ws: 0, rise: 0, leading: 0, mode: 0 };
   const stack = [];
   let tm = ID, tlm = ID;
   const mc = []; // marked content stack: layer id or null
@@ -104,7 +106,9 @@ export function analyzeOperatorList(ol, OPS) {
     const trm = mul(mul([1, 0, 0, 1, 0, g.rise], tm), g.ctm);
     // printed size: the font size times the length of the text's "up" vector
     const size = g.fontSize * Math.hypot(trm[2], trm[3]);
-    if (str.trim() && size > 0) {
+    // render modes 3 and 7 are invisible text, such as the text layer OCR adds over a scan
+    if (str.trim() && size > 0 && (g.mode === 3 || g.mode === 7)) hidden++;
+    else if (str.trim() && size > 0) {
       const fs = g.fontSize;
       const q = [apply(trm, 0, -0.2 * fs), apply(trm, adv, -0.2 * fs), apply(trm, 0, 0.9 * fs), apply(trm, adv, 0.9 * fs)];
       const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
@@ -118,7 +122,7 @@ export function analyzeOperatorList(ol, OPS) {
     switch (fn) {
       case OPS.save: stack.push({ ...g }); break;
       case OPS.restore: if (stack.length) g = stack.pop(); break;
-      case OPS.transform: g.ctm = mul(args, g.ctm); break;
+      case OPS.transform: g.ctm = mul(matArg(args), g.ctm); break;
       case OPS.paintFormXObjectBegin: stack.push({ ...g }); if (Array.isArray(args?.[0]) || ArrayBuffer.isView(args?.[0])) g.ctm = mul(Array.from(args[0]), g.ctm); break;
       case OPS.paintFormXObjectEnd: if (stack.length) g = stack.pop(); break;
       case OPS.setLineWidth: g.lw = args[0]; break;
@@ -130,7 +134,8 @@ export function analyzeOperatorList(ol, OPS) {
       case OPS.setWordSpacing: g.ws = args[0]; break;
       case OPS.setTextRise: g.rise = args[0]; break;
       case OPS.setLeading: g.leading = args[0]; break;
-      case OPS.setTextMatrix: tm = tlm = Array.from(args); break;
+      case OPS.setTextRenderingMode: g.mode = args[0]; break;
+      case OPS.setTextMatrix: tm = tlm = matArg(args); break;
       case OPS.moveText: tm = tlm = mul([1, 0, 0, 1, args[0], args[1]], tlm); break;
       case OPS.setLeadingMoveText: g.leading = -args[1]; tm = tlm = mul([1, 0, 0, 1, args[0], args[1]], tlm); break;
       case OPS.nextLine: tm = tlm = mul([1, 0, 0, 1, 0, -g.leading], tlm); break;
@@ -164,7 +169,43 @@ export function analyzeOperatorList(ol, OPS) {
         else if (IMAGES.has(fn)) images++;
     }
   }
-  return { texts, strokes, images };
+  return { texts, strokes, images, hidden };
+}
+
+// ---------------------------------------------------------------------
+// Scanned pages: estimate printed capital height from OCR word boxes.
+// A word's box runs from its tallest letter to its lowest one, so the
+// letters it holds say how the box height relates to the capital height
+// (Arial-like proportions: caps 0.716 em, x-height 0.52, descender 0.21).
+// ---------------------------------------------------------------------
+const TALL = /[A-Z0-9bdfhiklt'"()[\]{}|/\\!?#%&@]/;
+const DESC = /[gjpqy,;()[\]{}|/\\]/;
+const SMALL = /[a-z]/;
+export function capFromWord(text, h) {
+  const t = String(text || "");
+  if (!/[A-Za-z0-9]/.test(t) || !(h > 0)) return null;
+  const tall = TALL.test(t), desc = DESC.test(t);
+  if (tall && desc) return h * 0.716 / 0.926;
+  if (tall) return h;
+  if (desc) return h * 0.716 / 0.73;
+  if (SMALL.test(t)) return h * 0.716 / 0.52;
+  return null;
+}
+
+// OCR lines (word boxes in pixels of a canvas drawn at `scale` times the page in points)
+// -> text items for auditPage, one per line, with `cap` in points and `dbox` in page points.
+export function ocrLinesToTexts(lines, scale, minConf = 60) {
+  const out = [];
+  for (const line of lines || []) {
+    const words = (line.words || []).filter(w => (w.conf ?? 100) >= minConf);
+    const caps = words.map(w => capFromWord(w.text, (w.y1 - w.y0) / scale)).filter(v => v > 0).sort((a, b) => a - b);
+    if (!caps.length) continue;
+    const cap = caps[Math.floor((caps.length - 1) / 2)];
+    const x0 = Math.min(...words.map(w => w.x0)) / scale, y0 = Math.min(...words.map(w => w.y0)) / scale;
+    const x1 = Math.max(...words.map(w => w.x1)) / scale, y1 = Math.max(...words.map(w => w.y1)) / scale;
+    out.push({ str: words.map(w => w.text).join(" "), cap, size: cap / 0.716, angle: 0, box: null, dbox: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, layer: null, ocr: true });
+  }
+  return out;
 }
 
 // Turn the raw runs into a report for one page.
@@ -175,8 +216,10 @@ export function auditPage(raw, opts) {
   const items = raw.texts.map(t => {
     const lname = layerName(t.layer);
     const cat = classifyText(t.str, lname);
-    const hmm = roundMm(t.size * capRatio * MM_PER_PT);
-    return { ...t, layerName: lname, cat, hmm, ...checkHeight(hmm, opts.rules[cat]) };
+    // OCR text carries a measured capital height; with "font size" chosen, convert it back
+    const hmm = roundMm((t.cap ? (capRatio === 1 ? t.cap / 0.716 : t.cap) : t.size * capRatio) * MM_PER_PT);
+    // OCR heights are estimates, so a scan is only flagged when it is clearly off (0.2 mm leeway)
+    return { ...t, layerName: lname, cat, hmm, ...checkHeight(hmm, opts.rules[cat], t.ocr ? 0.2 : 0.05) };
   });
   const weights = new Map();
   for (const s of raw.strokes) {
@@ -192,6 +235,8 @@ export function auditPage(raw, opts) {
   for (const s of raw.strokes) { const l = L(s.layer); l.strokes++; l.weights.add(roundMm(s.width * MM_PER_PT)); }
   return {
     images: raw.images || 0,
+    hidden: raw.hidden || 0,
+    ocr: raw.texts.some(t => t.ocr),
     texts: items,
     weights: [...weights.values()].sort((a, b) => a.width - b.width),
     layers: [...layers.values()].sort((a, b) => a.name.localeCompare(b.name)),

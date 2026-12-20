@@ -36,11 +36,13 @@ async function getWorker(langs) {
 
 // Recognise one image (a canvas). Returns lines of words with boxes in the image's pixels.
 // Each line: { baseline: {x0, y0, x1, y1} | null, words: [{ text, x0, y0, x1, y1, conf }] }
-export async function recognize(canvas, langs, progress) {
+// opts.sparse: find scattered text, as on a drawing, instead of reading blocks of text
+export async function recognize(canvas, langs, progress, opts = {}) {
   onProgress = progress || null;
   try {
     const stopped = new Promise((_, reject) => { abort = reject; });
     const w = await Promise.race([getWorker(langs || "eng"), stopped]);
+    await w.setParameters({ tessedit_pageseg_mode: opts.sparse ? "11" : "3" });
     const { data } = await Promise.race([w.recognize(canvas, {}, { blocks: true, text: false, hocr: false, tsv: false }), stopped]);
     const lines = [];
     for (const block of data.blocks || []) {

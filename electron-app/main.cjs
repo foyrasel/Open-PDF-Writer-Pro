@@ -3,7 +3,7 @@ const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require("electron")
 const path = require("node:path");
 const fs = require("node:fs");
 
-const APP_VERSION = "2.3.1";
+const APP_VERSION = "2.4.0";
 let mainWindow = null;
 let rendererReady = false;
 let pendingOpen = null;      // a PDF path to open once the renderer is ready
