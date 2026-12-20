@@ -1,0 +1,53 @@
+# Builds the Windows installer and portable zip on GitHub and puts them on a
+# draft release named after the version in electron-app/package.json.
+# Run it from the Actions tab (Build release > Run workflow), check the draft
+# under Releases, then press Publish.
+name: Build release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: electron-app
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install
+        run: npm install --no-audit --no-fund
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build installer and zip, upload to a draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win nsis zip --x64 --publish always
+
+      - name: Add the release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          notes="../docs/release-notes/${version}.md"
+          if [ -f "$notes" ]; then
+            gh release edit "$version" --notes-file "$notes" --title "$version"
+          else
+            echo "No $notes, leaving the draft's notes empty"
+          fi
