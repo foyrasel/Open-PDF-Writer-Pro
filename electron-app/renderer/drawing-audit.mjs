@@ -1,0 +1,195 @@
+// Drawing audit: reads a PDF page's drawing commands (as pdf.js lists them)
+// and reports printed text heights, line weights and layers, so a CAD sheet
+// can be checked before it is printed. Pure functions, no DOM.
+
+export const MM_PER_PT = 25.4 / 72;
+
+// Paper sizes in mm (portrait width × height)
+export const PAPERS = [
+  { id: "A0", fam: "iso", w: 1189, h: 841 }, { id: "A1", fam: "iso", w: 841, h: 594 }, { id: "A2", fam: "iso", w: 594, h: 420 },
+  { id: "A3", fam: "iso", w: 420, h: 297 }, { id: "A4", fam: "iso", w: 297, h: 210 },
+  { id: "ANSI E", fam: "ansi", w: 1118, h: 864 }, { id: "ANSI D", fam: "ansi", w: 864, h: 559 }, { id: "ANSI C", fam: "ansi", w: 559, h: 432 },
+  { id: "ANSI B", fam: "ansi", w: 432, h: 279 }, { id: "ANSI A", fam: "ansi", w: 279, h: 216 },
+];
+
+export function matchPaper(wmm, hmm, tol = 0.04) {
+  const a = Math.max(wmm, hmm), b = Math.min(wmm, hmm);
+  let best = null;
+  for (const p of PAPERS) {
+    const e = Math.max(Math.abs(a - p.w) / p.w, Math.abs(b - p.h) / p.h);
+    if (e <= tol && (!best || e < best.e)) best = { p, e };
+  }
+  return best ? best.p : null;
+}
+
+// Printed height limits in mm. Minimums follow ISO 3098 / BS 8888 (ANSI: ASME
+// Y14.2 typical); maximums are common office practice. The same table as the
+// CAD text checker, so a sheet passes or fails the same way in both.
+export function presetRules(paperId = "A1") {
+  const big = paperId === "A0", a4 = paperId === "A4";
+  const ansiLarge = /ANSI [DE]/.test(paperId), ansi = /ANSI/.test(paperId);
+  const note = ansi ? 3.0 : big ? 3.5 : 2.5;
+  const title = ansi ? (ansiLarge ? 6.0 : 5.0) : a4 ? 5.0 : 7.0;
+  return {
+    title: { name: "Titles and drawing numbers", min: title, max: 20 },
+    dim: { name: "Dimensions", min: note, max: ansi ? 5 : a4 ? 3.5 : 5 },
+    note: { name: "Notes and labels", min: note, max: a4 ? 5 : 7 },
+  };
+}
+
+// AutoCAD's lineweights (mm). A plotted weight off this list usually means a
+// scaled block, a plot style mistake or a weight typed by hand.
+export const CAD_LINEWEIGHTS = [0.05, 0.09, 0.13, 0.15, 0.18, 0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.53, 0.6, 0.7, 0.8, 0.9, 1.0, 1.06, 1.2, 1.4, 1.58, 2.0, 2.11];
+export const ISO_PENS = [0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0];
+
+const TITLE_RE = /\btitles?\b|heading|dwg.?(no|num|title)|drawing.?(no|num|title)|sheet.?(no|num|title)/i;
+const DIM_TEXT_RE = /^[\s\d.,'"°%xX×@Ø⌀Φφ±+\-/()=]*\d[\s\d.,'"°%xX×@Ø⌀Φφ±+\-/()=]*$/;
+const DIM_LAYER_RE = /dim/i;
+
+// Which rule a text item falls under: title, dimension or note
+export function classifyText(str, layerName = "") {
+  if (TITLE_RE.test(layerName) || TITLE_RE.test(str)) return "title";
+  if (DIM_LAYER_RE.test(layerName) || DIM_TEXT_RE.test(str.trim())) return "dim";
+  return "note";
+}
+
+export function checkHeight(hmm, rule, tol = 0.05) {
+  if (rule.min > 0 && hmm < rule.min - tol) return { status: "small", why: `under ${rule.min} mm` };
+  if (rule.max > 0 && hmm > rule.max + tol) return { status: "big", why: `over ${rule.max} mm` };
+  return { status: "ok", why: "" };
+}
+
+// Line weight check: 0 is a hairline, very thin lines may not print, and
+// weights off the allowed list are flagged.
+export function checkWeight(wmm, allowed = CAD_LINEWEIGHTS, minPrint = 0.13, tol = 0.012) {
+  if (wmm === 0) return { status: "hair", why: "hairline (width 0), prints at the thinnest the printer can" };
+  if (wmm < minPrint - tol) return { status: "thin", why: `thinner than ${minPrint} mm, may not print clearly` };
+  if (allowed.length && !allowed.some(a => Math.abs(a - wmm) <= tol)) return { status: "odd", why: "not a standard line weight" };
+  return { status: "ok", why: "" };
+}
+
+export const roundMm = (v) => Math.round(v * 100) / 100;
+
+// ---------- matrices: [a b c d e f], x' = a x + c y + e ----------
+export const mul = (m, n) => [
+  m[0] * n[0] + m[1] * n[2], m[0] * n[1] + m[1] * n[3],
+  m[2] * n[0] + m[3] * n[2], m[2] * n[1] + m[3] * n[3],
+  m[4] * n[0] + m[5] * n[2] + n[4], m[4] * n[1] + m[5] * n[3] + n[5],
+];
+export const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const ID = [1, 0, 0, 1, 0, 0];
+
+// Walk a pdf.js operator list. Returns text runs (with their printed font
+// size in points and box in PDF user space) and stroked paths (with printed
+// width in points), each tagged with the optional content (layer) id it is in.
+export function analyzeOperatorList(ol, OPS) {
+  const texts = [], strokes = [];
+  const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter(v => v !== undefined));
+  let g = { ctm: ID, lw: 1, fontSize: 0, hscale: 1, cs: 0, ws: 0, rise: 0, leading: 0 };
+  const stack = [];
+  let tm = ID, tlm = ID;
+  const mc = []; // marked content stack: layer id or null
+  const layerNow = () => { for (let i = mc.length - 1; i >= 0; i--) if (mc[i]) return mc[i]; return null; };
+  const scaleOf = (m) => Math.sqrt(Math.abs(m[0] * m[3] - m[1] * m[2]));
+  const showGlyphs = (glyphs) => {
+    let adv = 0, str = "";
+    for (const gl of glyphs || []) {
+      if (typeof gl === "number") { adv -= gl / 1000 * g.fontSize * g.hscale; continue; }
+      if (!gl) continue;
+      str += gl.unicode ?? gl.fontChar ?? "";
+      adv += ((gl.width || 0) / 1000 * g.fontSize + g.cs + (gl.isSpace ? g.ws : 0)) * g.hscale;
+    }
+    const trm = mul(mul([1, 0, 0, 1, 0, g.rise], tm), g.ctm);
+    // printed size: the font size times the length of the text's "up" vector
+    const size = g.fontSize * Math.hypot(trm[2], trm[3]);
+    if (str.trim() && size > 0) {
+      const fs = g.fontSize;
+      const q = [apply(trm, 0, -0.2 * fs), apply(trm, adv, -0.2 * fs), apply(trm, 0, 0.9 * fs), apply(trm, adv, 0.9 * fs)];
+      const xs = q.map(p => p[0]), ys = q.map(p => p[1]);
+      texts.push({ str: str.replace(/\s+/g, " ").trim(), size, angle: Math.atan2(trm[1], trm[0]) * 180 / Math.PI, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)], layer: layerNow() });
+    }
+    tm = mul([1, 0, 0, 1, adv, 0], tm);
+  };
+  const { fnArray, argsArray } = ol;
+  for (let i = 0; i < fnArray.length; i++) {
+    const fn = fnArray[i], args = argsArray[i];
+    switch (fn) {
+      case OPS.save: stack.push({ ...g }); break;
+      case OPS.restore: if (stack.length) g = stack.pop(); break;
+      case OPS.transform: g.ctm = mul(args, g.ctm); break;
+      case OPS.paintFormXObjectBegin: stack.push({ ...g }); if (Array.isArray(args?.[0]) || ArrayBuffer.isView(args?.[0])) g.ctm = mul(Array.from(args[0]), g.ctm); break;
+      case OPS.paintFormXObjectEnd: if (stack.length) g = stack.pop(); break;
+      case OPS.setLineWidth: g.lw = args[0]; break;
+      case OPS.setGState: for (const [k, v] of args?.[0] || []) { if (k === "LW") g.lw = v; if (k === "Font" && Array.isArray(v)) g.fontSize = v[1]; } break;
+      case OPS.beginText: tm = ID; tlm = ID; break;
+      case OPS.setFont: g.fontSize = args[1]; break;
+      case OPS.setHScale: g.hscale = (args[0] ?? 100) / 100; break;
+      case OPS.setCharSpacing: g.cs = args[0]; break;
+      case OPS.setWordSpacing: g.ws = args[0]; break;
+      case OPS.setTextRise: g.rise = args[0]; break;
+      case OPS.setLeading: g.leading = args[0]; break;
+      case OPS.setTextMatrix: tm = tlm = Array.from(args); break;
+      case OPS.moveText: tm = tlm = mul([1, 0, 0, 1, args[0], args[1]], tlm); break;
+      case OPS.setLeadingMoveText: g.leading = -args[1]; tm = tlm = mul([1, 0, 0, 1, args[0], args[1]], tlm); break;
+      case OPS.nextLine: tm = tlm = mul([1, 0, 0, 1, 0, -g.leading], tlm); break;
+      case OPS.showText: case OPS.showSpacedText: showGlyphs(args[0]); break;
+      case OPS.nextLineShowText: tm = tlm = mul([1, 0, 0, 1, 0, -g.leading], tlm); showGlyphs(args[0]); break;
+      case OPS.nextLineSetSpacingShowText: g.ws = args[0]; g.cs = args[1]; tm = tlm = mul([1, 0, 0, 1, 0, -g.leading], tlm); showGlyphs(args[2]); break;
+      case OPS.beginMarkedContentProps: {
+        const p = args?.[1];
+        let id = null;
+        if (args?.[0] === "OC" && p) id = p.type === "OCG" ? p.id : (p.ids?.[0] ?? p.id ?? null);
+        mc.push(id);
+        break;
+      }
+      case OPS.beginMarkedContent: mc.push(null); break;
+      case OPS.endMarkedContent: mc.pop(); break;
+      case OPS.constructPath: {
+        const paint = args?.[0];
+        if (!STROKES.has(paint)) break;
+        const mm = args[2];
+        let box = null;
+        if (mm && mm.length >= 4 && isFinite(mm[0])) {
+          const c = [apply(g.ctm, mm[0], mm[1]), apply(g.ctm, mm[2], mm[1]), apply(g.ctm, mm[0], mm[3]), apply(g.ctm, mm[2], mm[3])];
+          const xs = c.map(p => p[0]), ys = c.map(p => p[1]);
+          box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        }
+        strokes.push({ width: g.lw * scaleOf(g.ctm), box, layer: layerNow() });
+        break;
+      }
+      default:
+        if (STROKES.has(fn)) strokes.push({ width: g.lw * scaleOf(g.ctm), box: null, layer: layerNow() });
+    }
+  }
+  return { texts, strokes };
+}
+
+// Turn the raw runs into a report for one page.
+// opts: { paper, rules, capRatio, allowedWeights, minPrint, layerName(id) }
+export function auditPage(raw, opts) {
+  const capRatio = opts.capRatio ?? 0.716;
+  const layerName = opts.layerName || ((id) => id || "");
+  const items = raw.texts.map(t => {
+    const lname = layerName(t.layer);
+    const cat = classifyText(t.str, lname);
+    const hmm = roundMm(t.size * capRatio * MM_PER_PT);
+    return { ...t, layerName: lname, cat, hmm, ...checkHeight(hmm, opts.rules[cat]) };
+  });
+  const weights = new Map();
+  for (const s of raw.strokes) {
+    const w = roundMm(s.width * MM_PER_PT);
+    if (!weights.has(w)) weights.set(w, { width: w, count: 0, layers: new Set(), boxes: [], ...checkWeight(w, opts.allowedWeights, opts.minPrint) });
+    const e = weights.get(w);
+    e.count++; e.layers.add(layerName(s.layer));
+    if (s.box && e.boxes.length < 50) e.boxes.push(s.box);
+  }
+  const layers = new Map();
+  const L = (id) => { const n = layerName(id); if (!layers.has(n)) layers.set(n, { name: n, texts: 0, strokes: 0, weights: new Set(), heights: new Set() }); return layers.get(n); };
+  for (const t of items) { const l = L(t.layer); l.texts++; l.heights.add(t.hmm); }
+  for (const s of raw.strokes) { const l = L(s.layer); l.strokes++; l.weights.add(roundMm(s.width * MM_PER_PT)); }
+  return {
+    texts: items,
+    weights: [...weights.values()].sort((a, b) => a.width - b.width),
+    layers: [...layers.values()].sort((a, b) => a.name.localeCompare(b.name)),
+  };
+}

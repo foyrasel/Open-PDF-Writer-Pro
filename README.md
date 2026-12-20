@@ -67,6 +67,10 @@ review clouds and stamps:
 
 ![Drawing review tools](docs/screenshots/review-tools.png)
 
+**Drawing audit**: printed text heights, line weights and layers checked against the paper size, with each finding one click away:
+
+![Drawing audit](docs/screenshots/drawing-audit.png)
+
 **Design review with cloud marks** — numbered issue badges, status tracking, comments:
 
 ![Design review](docs/screenshots/design-review.png)
@@ -136,6 +140,13 @@ review clouds and stamps:
 - Issue lifecycle: 🔴 open → 🟢 accepted / 🔴 rejected / 🔵 completed
 - **Review List** — table of all issues and revision triangles with click-to-navigate
 - **Export CSV/TXT** — share the issue register with the project team
+
+### Drawing audit before printing
+- **Tools → Drawing Audit** (also on the Engineering tab) checks a CAD sheet the way it will print
+- **Text and dimension heights** in printed mm against the paper size (A0 to A4 and ANSI), using the ISO 3098 / BS 8888 minimums: titles, dimensions and notes each have their own limits, and you can set your own
+- **Line weights**: every weight used, with lines that are off the AutoCAD or ISO pen list, too thin to print well, or hairlines flagged
+- **Layers** that AutoCAD wrote into the PDF, with the text, lines and weights on each, and layers that mix line weights
+- Click any finding to jump to it, **Mark issues on the drawing** to turn the findings into review marks, or **Export CSV** for the report
 
 ### Scanned PDFs (OCR, new)
 - **Tools → OCR** reads the words in scanned pages, in **English, Bangla, or both**
