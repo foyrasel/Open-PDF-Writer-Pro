@@ -48,11 +48,15 @@ const KIND_LABELS = {
   line: "Line", arrow: "Arrow", polyline: "Polyline", polygon: "Polygon", callout: "Callout",
   dimension: "Length", perimeter: "Perimeter", area: "Area", angle: "Angle", mcircle: "Circle",
   text: "Text box", sticky: "Sticky note", stamp: "Stamp", symbol: "Symbol", udl: "Distributed load",
+  rebar: "Rebar", section: "Section cut", dimq: "Missing dimension", movetext: "Move text", textsize: "Text size",
+  opening: "Opening", deletebox: "Delete mark", stirrup: "Stirrup / tie",
   image: "Image", form_text: "Text field", form_check: "Checkbox", form_radio: "Radio button", form_signature: "Signature box",
 };
 const MEASURE_KINDS = new Set(["dimension", "perimeter", "area", "angle", "mcircle"]);
-const BOX_KINDS = new Set(["rect", "ellipse", "cloud", "cloud_review", "text", "image", "form_text", "form_check", "form_radio", "form_signature"]);
-const TWO_POINT_KINDS = new Set(["line", "arrow", "dimension", "mcircle", "udl"]);
+const BOX_KINDS = new Set(["rect", "ellipse", "cloud", "cloud_review", "textsize", "opening", "deletebox", "stirrup", "text", "image", "form_text", "form_check", "form_radio", "form_signature"]);
+const TWO_POINT_KINDS = new Set(["line", "arrow", "dimension", "mcircle", "udl", "rebar", "section", "dimq"]);
+const BAR_TOOLS = { bar_straight: "straight", bar_l: "lbend", bar_135: "hook135", bar_u: "ubar", bar_lap: "lap" };
+const BAR_LABELS = { straight: "T16", lbend: "T16", hook135: "T16", ubar: "T12", lap: "Lap 50d" };
 const POLY_KINDS = new Set(["polyline", "polygon", "cloudpoly", "perimeter", "area", "angle"]);
 const TEXT_MARKUP = new Set(["highlight", "underline", "strike"]);
 
@@ -213,13 +217,15 @@ function prims(a, z, opts = {}) {
       break;
     }
     case "rect": case "ellipse": case "cloud": case "cloud_review": {
-      const { x, y, width: w, height: h } = a;
+      const poly = a.kind === "cloud_review" && a.points; // review cloud drawn around any outline
+      const { x, y, width: w, height: h } = poly ? (() => { const b = bbox(a); return { x: b.x, y: b.y, width: b.w, height: b.h }; })() : a;
       const review = a.kind === "cloud_review";
       const strokeC = review ? (REVIEW_STATUS_COLORS[a.reviewStatus] || color) : color;
       const arc = clamp(Math.min(w, h) / 4, 5, 12) + swPt * 0.5;
       let d;
       if (a.kind === "rect") d = B().rect(x, y, w, h).toString();
       else if (a.kind === "ellipse") d = B().ellipse(x + w / 2, y + h / 2, w / 2, h / 2).toString();
+      else if (poly) d = G.cloudPolygonPath(a.points, z, 8 + swPt * 0.5);
       else d = G.cloudPath(x, y, w, h, z, arc);
       const fill = fillC ? { fill: fillC.hex, fo: fillC.a * op } : {};
       if (swPt > 0) P.push({ t: "path", d, stroke: strokeC, sw, so: op, dash, cap: "round", join: "round", ...fill });
@@ -381,11 +387,95 @@ function prims(a, z, opts = {}) {
       for (const sh of G.symbolShapes(a.sym, a.x, a.y, a.rotation, s, z)) {
         P.push(sh.fill ? { t: "path", d: sh.d, fill: color, fo: op, stroke: color, sw: Math.max(0.5, swPt * 0.6) * z, so: op } : { t: "path", d: sh.d, stroke: color, sw: Math.max(0.6, swPt * 0.75) * z, so: op, cap: "round", join: "round" });
       }
-      if (a.label) {
+      if (a.label && a.sym === "detail") { // detail number over sheet number
+        const [top, bottom] = a.label.split("/");
+        const fsz = Math.min(a.fontSize || 10, s * 0.4) * z;
+        P.push({ t: "text", x: a.x * z, y: (a.y - s * 0.28) * z, angle: 0, lines: [top.trim()], size: fsz, bold: true, color, opacity: 1, align: "center" });
+        if (bottom) P.push({ t: "text", x: a.x * z, y: (a.y + s * 0.3) * z, angle: 0, lines: [bottom.trim()], size: fsz * 0.85, color, opacity: 1, align: "center" });
+      } else if (a.label) {
         const lp = G.symbolLabelPos(a.sym, a.x, a.y, a.rotation, s);
-        P.push({ t: "text", x: lp.x * z, y: lp.y * z, angle: 0, lines: [a.label], size: (a.fontSize || 10) * z, bold: a.sym === "north", color, opacity: 1, align: "center" });
+        const inner = G.INNER_LABEL.has(a.sym);
+        const fsz = inner ? Math.min(a.fontSize || 10, s * (a.sym === "count" ? 0.4 : 0.45)) : (a.fontSize || 10);
+        P.push({ t: "text", x: lp.x * z, y: lp.y * z, angle: 0, lines: [a.label], size: fsz * z, bold: a.sym === "north" || inner, color, opacity: 1, align: a.sym === "level" && !a.rotation ? "left" : "center" });
       }
-      hitPath(B().rect(a.x - s * 0.8, a.y - s * 0.8, s * 1.6, s * 1.6).toString(), true);
+      { const e = symbolExtent(a); hitPath(B().rect(e.x, e.y, e.w, e.h).toString(), true); }
+      break;
+    }
+    case "rebar": {
+      const g = G.barGeometry(a);
+      for (const ln of g.lines) { const d = B().poly(ln, false).toString(); stroke(d, { cap: "round", join: "miter", dash: null }); hitPath(d); }
+      for (const p of g.dots) P.push({ t: "path", d: B().ellipse(p.x, p.y, swPt * 0.9, swPt * 0.9).toString(), fill: color, fo: op });
+      if (a.label) { const L = G.alongLabel(g.p1, g.p2, (a.fontSize || 10) * 0.75 + swPt); label(L.x * z, L.y * z, a.label, L.angle, { bg: null }); }
+      break;
+    }
+    case "section": {
+      const s = a.size || 24, g = G.sectionGeometry(a, s);
+      stroke(B().poly(g.line, false).toString(), { dash: G.dashArray("dashdot", Math.max(0.5, swPt * 0.5)).map(v => v * z), sw: Math.max(0.5, swPt * 0.5) * z });
+      for (const e of g.ends) stroke(B().poly(e, false).toString(), { dash: null, sw: Math.max(1.5, swPt * 1.4) * z, cap: "butt" });
+      for (const ar of g.arrows) { stroke(B().poly(ar.stem, false).toString(), { dash: null }); P.push({ t: "path", d: B().poly(ar.head, true).toString(), fill: color, fo: op }); }
+      for (const lp of g.labels) P.push({ t: "text", x: lp.x * z, y: lp.y * z, angle: 0, lines: [a.label || "A"], size: (a.fontSize || 14) * z, bold: true, color, opacity: op, align: "center" });
+      hitPath(B().poly(g.line, false).toString());
+      break;
+    }
+    case "dimq": {
+      const g = G.dimensionGeometry(a);
+      stroke(B().poly(g.line, false).toString());
+      for (const t of [...g.ticks, ...g.ext]) stroke(B().poly(t, false).toString(), { dash: null });
+      const L = G.alongLabel(g.line[0], g.line[1], (a.fontSize || 10) * 0.75 + swPt);
+      label(L.x * z, L.y * z, a.label || "Dimension missing", L.angle, { bold: true });
+      hitPath(B().poly(g.line, false).toString());
+      break;
+    }
+    case "movetext": {
+      // dashed box around the text, arrow to where it should go, ghost box there
+      const bx = a.bx, by = a.by, bw = a.bw, bh = a.bh, tip = { x: a.x, y: a.y };
+      const c = { x: bx + bw / 2, y: by + bh / 2 };
+      const edge = (cx, cy, tx, ty) => { // where the ray from the centre leaves the box
+        const dx = tx - cx, dy = ty - cy;
+        const k = Math.min(dx ? (bw / 2) / Math.abs(dx) : Infinity, dy ? (bh / 2) / Math.abs(dy) : Infinity, 1);
+        return { x: cx + dx * k, y: cy + dy * k };
+      };
+      const dsh = G.dashArray("dashed", swPt).map(v => v * z);
+      const srcD = B().rect(bx, by, bw, bh).toString();
+      P.push({ t: "path", d: srcD, stroke: color, sw, so: op, dash: dsh, join: "miter" });
+      P.push({ t: "path", d: B().rect(tip.x - bw / 2, tip.y - bh / 2, bw, bh).toString(), stroke: color, sw: sw * 0.7, so: op * 0.6, dash: dsh, join: "miter" });
+      const from = edge(c.x, c.y, tip.x, tip.y), to = edge(tip.x, tip.y, c.x, c.y);
+      if (G.dist(from, to) > 2) {
+        stroke(B().M(from.x, from.y).L(to.x, to.y).toString(), { dash: null, cap: "butt" });
+        P.push({ t: "path", d: G.arrowHeadPath(from, to, Math.max(6, swPt * 3.5), z), fill: color, fo: op });
+        const L = G.alongLabel(from, to, (a.fontSize || 9) * 0.8);
+        label(L.x * z, L.y * z, a.label || "Move text", L.angle, { size: (a.fontSize || 9) * z });
+      }
+      hitPath(srcD, true); hitPath(B().M(from.x, from.y).L(to.x, to.y).toString());
+      break;
+    }
+    case "textsize": case "opening": case "deletebox": case "stirrup": {
+      const { x, y, width: w, height: h } = a;
+      const fs = a.fontSize || 9;
+      if (a.kind === "stirrup") {
+        const r = Math.min(w, h) * 0.12;
+        const d = B().M(x + r, y).L(x + w - r, y).Q(x + w, y, x + w, y + r).L(x + w, y + h - r).Q(x + w, y + h, x + w - r, y + h)
+          .L(x + r, y + h).Q(x, y + h, x, y + h - r).L(x, y + r).Q(x, y, x + r, y).Z().toString();
+        stroke(d, { join: "round" });
+        const k = Math.min(w, h) * 0.28; // 135° hooks at the top-left corner, turned into the core
+        stroke(B().M(x + r, y).L(x + r + k * 0.7071, y + k * 0.7071).M(x, y + r).L(x + k * 0.7071, y + r + k * 0.7071).toString(), { dash: null });
+        if (a.label) label((x + w / 2) * z, (y + h + fs * 0.9) * z, a.label, 0, { size: fs * z });
+        hitPath(d, false);
+        break;
+      }
+      const d = B().rect(x, y, w, h).toString();
+      stroke(d, { join: "miter" });
+      if (a.kind === "opening") stroke(B().M(x, y).L(x + w, y + h).M(x + w, y).L(x, y + h).toString(), { dash: null });
+      if (a.kind === "deletebox") {
+        const b = B();
+        for (const [p, q] of G.hatchLines(x, y, w, h, Math.max(4, Math.min(w, h) / 6))) b.M(p.x, p.y).L(q.x, q.y);
+        P.push({ t: "path", d: b.toString(), stroke: color, sw: Math.max(0.5, swPt * 0.5) * z, so: op * 0.8 });
+      }
+      if (a.label) {
+        if (a.kind === "textsize") P.push({ t: "text", x: x * z, y: (y - fs * 1.25) * z, angle: 0, lines: [a.label], size: fs * z, bold: true, color, opacity: op, align: "left", bg: "#ffffff", bgOpacity: 0.85 });
+        else label((x + w / 2) * z, (y + h / 2) * z, a.label, 0, { size: fs * z, bold: true });
+      }
+      hitPath(d, true);
       break;
     }
     case "udl": {
@@ -438,7 +528,11 @@ function bbox(a) {
     case "mcircle": { const R = Math.hypot(a.x2 - a.x, a.y2 - a.y); add(a.x - R, a.y - R); add(a.x + R, a.y + R); break; }
     case "callout": add(a.x, a.y); add(a.bx, a.by); add(a.bx + a.bw, a.by + a.bh); break;
     case "sticky": add(a.x, a.y); add(a.x + 20, a.y + 20); break;
-    case "symbol": { const s = (a.size || 28) * 0.9; add(a.x - s, a.y - s); add(a.x + s, a.y + s); break; }
+    case "symbol": { const e = symbolExtent(a); add(e.x, e.y); add(e.x + e.w, e.y + e.h); break; }
+    case "rebar": { const g = G.barGeometry(a); for (const ln of g.lines) for (const p of ln) add(p.x, p.y); break; }
+    case "section": { const sz = a.size || 24, g = G.sectionGeometry(a, sz); for (const p of [...g.line, ...g.arrows.map(r => r.stem[1]), ...g.labels]) add(p.x, p.y); break; }
+    case "dimq": add(a.x, a.y); add(a.x2, a.y2); break;
+    case "movetext": add(a.bx, a.by); add(a.bx + a.bw, a.by + a.bh); add(a.x - a.bw / 2, a.y - a.bh / 2); add(a.x + a.bw / 2, a.y + a.bh / 2); break;
     case "stamp": {
       const cx = a.x + a.width / 2, cy = a.y + a.height / 2;
       for (const [px, py] of [[a.x, a.y], [a.x + a.width, a.y], [a.x, a.y + a.height], [a.x + a.width, a.y + a.height]]) { const p = rotPoint(px, py, cx, cy, a.rotation); add(p.x, p.y); }
@@ -453,6 +547,13 @@ function bbox(a) {
   return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
 }
 window.bbox = bbox;
+
+// Box a symbol covers, unrotated symbols use their own shape extents
+function symbolExtent(a) {
+  const s = a.size || 28, e = G.SYMBOL_EXTENT[a.sym];
+  if (!e || a.rotation) { const r = s * (e ? Math.max(...e) : 0.9); return { x: a.x - r, y: a.y - r, w: r * 2, h: r * 2 }; }
+  return { x: a.x - e[0] * s, y: a.y - e[1] * s, w: (e[0] + e[2]) * s, h: (e[1] + e[3]) * s };
+}
 
 function translateAnn(a, dx, dy) {
   for (const k of ["x", "bx"]) if (typeof a[k] === "number") a[k] += dx;
@@ -470,8 +571,9 @@ function handlesOf(a) {
       { id: pre + "e", x: x + w, y: y + h / 2 }, { id: pre + "se", x: x + w, y: y + h },
       { id: pre + "s", x: x + w / 2, y: y + h }, { id: pre + "sw", x, y: y + h }, { id: pre + "w", x, y: y + h / 2 });
   };
-  if (BOX_KINDS.has(a.kind)) box(a.x, a.y, a.width, a.height);
-  else if (a.kind === "callout") { box(a.bx, a.by, a.bw, a.bh, "b"); H.push({ id: "tip", x: a.x, y: a.y }); }
+  if (a.kind === "cloud_review" && a.points) a.points.forEach((p, i) => H.push({ id: "v" + i, x: p.x, y: p.y }));
+  else if (BOX_KINDS.has(a.kind)) box(a.x, a.y, a.width, a.height);
+  else if (a.kind === "callout" || a.kind === "movetext") { box(a.bx, a.by, a.bw, a.bh, "b"); H.push({ id: "tip", x: a.x, y: a.y }); }
   else if (TWO_POINT_KINDS.has(a.kind)) H.push({ id: "p1", x: a.x, y: a.y }, { id: "p2", x: a.x2, y: a.y2 });
   else if (POLY_KINDS.has(a.kind)) (a.points || []).forEach((p, i) => H.push({ id: "v" + i, x: p.x, y: p.y }));
   return H;
@@ -482,7 +584,7 @@ function applyHandle(a, hid, px, py, orig) {
   if (hid === "p2") { a.x2 = px; a.y2 = py; return; }
   if (hid === "tip") { a.x = px; a.y = py; return; }
   if (hid[0] === "v") { const i = +hid.slice(1); if (a.points[i]) { a.points[i].x = px; a.points[i].y = py; } return; }
-  const isB = hid[0] === "b" && a.kind === "callout";
+  const isB = hid[0] === "b" && (a.kind === "callout" || a.kind === "movetext");
   const h = isB ? hid.slice(1) : hid;
   const o = isB ? { x: orig.bx, y: orig.by, w: orig.bw, h: orig.bh } : { x: orig.x, y: orig.y, w: orig.width, h: orig.height };
   let x0 = o.x, y0 = o.y, x1 = o.x + o.w, y1 = o.y + o.h;
@@ -1166,9 +1268,11 @@ window.duplicateAnnotation = duplicateAnnotation;
 
 function setActiveTool(tool) {
   if (State.draft) cancelDraft();
+  State.moveTip = null;
   if (State.editingId) stopEditing();
   State.activeTool = tool;
   UI.renderRibbon();
+  renderFloatBar();
   const v = document.getElementById("viewer");
   if (v) v.style.cursor = tool === "hand" ? "grab" : "";
   document.querySelectorAll(".annotation-layer").forEach(l => l.style.cursor = cursorFor(tool));
@@ -1201,6 +1305,7 @@ const TOOL_HINTS = {
   polyline: "Click to add points. Right-click, double-click or press Enter to finish, Backspace removes the last point.",
   polygon: "Click to add corners. Right-click, double-click or press Enter to finish.",
   cloudpoly: "Click to add corners of the cloud. Right-click, double-click or press Enter to finish.",
+  cloudpoly_review: "Click around the issue. Right-click to finish, then type the comment.",
   dimension: "Click two points to measure a length. Points snap to markup ends; Shift locks the angle.",
   perimeter: "Click points along the path. Right-click, double-click or press Enter to finish.",
   area: "Click the corners of the area. Right-click, double-click or press Enter to finish.",
@@ -1208,15 +1313,27 @@ const TOOL_HINTS = {
   mcircle: "Click the centre, then a point on the circle.",
   calibrate: "Click both ends of a line whose real length you know.",
   udl: "Click the start and end of the distributed load.",
+  bar_straight: "Click both ends of the bar.", bar_l: "Click the start of the bar, then the end where it bends. Flip the bend in the panel.",
+  bar_135: "Click the start of the bar, then the end with the 135° hook.", bar_u: "Click both ends of the U bar.",
+  bar_lap: "Click both ends of the lap.", stirrup: "Drag to draw the stirrup or tie around the bars.",
+  section: "Click both ends of the section cut. Flip the view arrows in the panel.",
+  dimq: "Click both ends where a dimension is missing.",
+  movetext: "Drag a box around the text to move, then click where it should go.",
+  textsize: "Drag a box around the text whose size is wrong, then type the size it should be.",
+  notetext: "Click or drag to place an instruction note, then type it.",
+  opening: "Drag the slab or wall opening.", deletebox: "Drag over what should be removed.",
+  sym_revision: "Click to place the next revision triangle.", sym_count: "Click each item to count it. The total shows below.",
+  sym_tick: "Click to mark an item as checked.", sym_cross: "Click to mark an item as wrong.",
+  sym_caret: "Click where text is missing, then type the text in the panel. Use Strikethrough (S) on text to remove.",
 };
 
 // =====================================================================
 // Pointer interaction
 // =====================================================================
-const TWO_CLICK_TOOLS = new Set(["line", "arrow", "dimension", "mcircle", "udl", "calibrate"]);
-const MULTI_CLICK_TOOLS = new Set(["polyline", "polygon", "cloudpoly", "perimeter", "area", "angle"]);
-const SNAP_TOOLS = new Set(["dimension", "perimeter", "area", "angle", "mcircle", "calibrate", "line", "arrow", "polyline", "polygon", "udl"]);
-const DRAG_BOX_TOOLS = new Set(["rect", "ellipse", "cloud", "cloud_review", "form_text", "form_check", "form_radio", "form_signature"]);
+const TWO_CLICK_TOOLS = new Set(["line", "arrow", "dimension", "mcircle", "udl", "calibrate", ...Object.keys(BAR_TOOLS), "section", "dimq"]);
+const MULTI_CLICK_TOOLS = new Set(["polyline", "polygon", "cloudpoly", "cloudpoly_review", "perimeter", "area", "angle"]);
+const SNAP_TOOLS = new Set(["dimension", "perimeter", "area", "angle", "mcircle", "calibrate", "line", "arrow", "polyline", "polygon", "udl", ...Object.keys(BAR_TOOLS), "section", "dimq"]);
+const DRAG_BOX_TOOLS = new Set(["rect", "ellipse", "cloud", "cloud_review", "textsize", "opening", "deletebox", "stirrup", "form_text", "form_check", "form_radio", "form_signature"]);
 
 const STAMPS = {
   approved: { text: "Approved", color: "#16a34a", sub: true },
@@ -1233,10 +1350,22 @@ const STAMPS = {
   rejected: { text: "Rejected", color: "#dc2626", sub: true },
   forcon: { text: "For construction", color: "#1d4ed8", sub: true },
   prelim: { text: "Preliminary", color: "#6b7280", sub: true },
+  aan: { text: "Approved as noted", color: "#65a30d", sub: true },
+  na: { text: "Not approved", color: "#dc2626", sub: true },
+  fyi: { text: "For information", color: "#0284c7", sub: true },
 };
 window.STAMPS = STAMPS;
 
-const SYMBOL_DEFAULTS = { pin: "", roller: "", fixed: "", pointload: "P = 10 kN", moment: "M = 5 kNm", north: "N" };
+const SYMBOL_DEFAULTS = { pin: "", roller: "", fixed: "", pointload: "P = 10 kN", moment: "M = 5 kNm", north: "N",
+  grid: "A", detail: "1/S-201", level: "FFL +3.000", caret: "insert text", weld: "6", bolts: "4-M20" };
+const symbolsOf = (sym, pageNum) => Object.values(State.annotations).filter(a => a.kind === "symbol" && a.sym === sym && (!pageNum || a.pageNumber === pageNum));
+const countOnPage = (pageNum) => symbolsOf("count", pageNum).length;
+const nextRevisionNumber = () => 1 + Math.max(0, ...symbolsOf("revision").map(a => parseInt(a.label, 10) || 0));
+function nextSectionLetter() {
+  const used = new Set(Object.values(State.annotations).filter(a => a.kind === "section").map(a => a.label));
+  for (let i = 0; i < 26; i++) { const c = String.fromCharCode(65 + i); if (!used.has(c)) return c; }
+  return "A";
+}
 
 // Map a pointer event to display points on the page
 function eventPoint(e, container) {
@@ -1291,12 +1420,19 @@ function clearPreview(layer) { layer?.querySelector(".preview-svg")?.remove(); }
 function draftAnn(tool, pageNum, pts) {
   const p0 = pts[0], p1 = pts[pts.length - 1];
   const fs = 10;
+  if (BAR_TOOLS[tool]) {
+    const shape = BAR_TOOLS[tool];
+    return newAnn("rebar", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, shape, side: 1, hook: 14, label: BAR_LABELS[shape], fontSize: 9, strokeWidth: Math.max(State.toolStrokeWidth, 2.5), dash: "solid" });
+  }
   switch (tool) {
+    case "section": return newAnn("section", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, side: 1, size: State.toolSymbolSize * 0.8, label: nextSectionLetter(), fontSize: 14, strokeWidth: Math.min(State.toolStrokeWidth, 1.5), dash: "solid" });
+    case "dimq": return newAnn("dimq", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, label: "Dimension missing", fontSize: 9, strokeWidth: 1, dash: "solid" });
     case "line": case "arrow": return newAnn(tool, pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y });
     case "dimension": return newAnn("dimension", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, offset: 0, fontSize: fs, dash: "solid", strokeWidth: Math.min(State.toolStrokeWidth, 1.5) });
     case "mcircle": return newAnn("mcircle", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, fontSize: fs });
     case "udl": return newAnn("udl", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, size: State.toolSymbolSize * 0.8, label: "w = 5 kN/m", fontSize: fs, dash: "solid" });
     case "calibrate": return newAnn("line", pageNum, { x: p0.x, y: p0.y, x2: p1.x, y2: p1.y, color: "#0ea5e9", strokeWidth: 1.5, dash: "dashed" });
+    case "cloudpoly_review": return newAnn("cloud_review", pageNum, { points: pts.map(p => ({ x: p.x, y: p.y })), fill: null, issueNumber: State.nextIssueNumber, reviewStatus: "open", body: "", color: REVIEW_STATUS_COLORS.open });
     case "polyline": case "polygon": case "cloudpoly": return newAnn(tool, pageNum, { points: pts.map(p => ({ x: p.x, y: p.y })), fill: tool === "polyline" ? null : toolFill() });
     case "perimeter": case "area": case "angle": return newAnn(tool, pageNum, { points: pts.map(p => ({ x: p.x, y: p.y })), fontSize: fs, dash: "solid", strokeWidth: Math.min(State.toolStrokeWidth, 1.5) });
     case "freehand": return newAnn("freehand", pageNum, { points: pts.map(p => ({ x: p.x, y: p.y })), dash: "solid" });
@@ -1307,6 +1443,8 @@ function boxAnn(tool, pageNum, x, y, w, h) {
   if (tool === "cloud_review") {
     return newAnn("cloud_review", pageNum, { x, y, width: w, height: h, fill: null, issueNumber: State.nextIssueNumber, reviewStatus: "open", body: "", color: REVIEW_STATUS_COLORS.open });
   }
+  const review = { textsize: { label: "Text size: 2.5 mm", dash: "dashed", strokeWidth: 1.2 }, opening: { label: "OPENING", strokeWidth: 1.2 }, deletebox: { label: "DELETE", color: "#dc2626", strokeWidth: 1.2 }, stirrup: { label: "T10 @150", strokeWidth: Math.max(2, State.toolStrokeWidth) } }[tool];
+  if (review) return newAnn(tool, pageNum, { x, y, width: w, height: h, fill: null, fontSize: 9, ...review });
   if (tool.startsWith("form_")) {
     const sq = tool === "form_check" || tool === "form_radio";
     return newAnn(tool, pageNum, { x, y, width: sq ? Math.max(w, 14) : w, height: sq ? Math.max(w, 14) : h, color: "#3b82f6", opacity: 1, strokeWidth: 1, dash: "solid", name: "" });
@@ -1328,12 +1466,19 @@ function finishDraft() {
   const pts = d.points.slice();
   const tool = d.tool, pageNum = d.pageNum;
   cancelDraft();
-  const min = { polyline: 2, perimeter: 2, polygon: 3, cloudpoly: 3, area: 3, angle: 3 }[tool] || 2;
+  const min = { polyline: 2, perimeter: 2, polygon: 3, cloudpoly: 3, cloudpoly_review: 3, area: 3, angle: 3 }[tool] || 2;
   // a double-click adds a duplicate last point; drop near-duplicates
   const clean = pts.filter((p, i) => i === 0 || G.dist(p, pts[i - 1]) > 0.5);
   if (clean.length < min) { toast(`${KIND_LABELS[tool] || tool} needs at least ${min} points`); return; }
   if (tool === "calibrate") { showCalibrateDialog(pageNum, clean[0], clean[clean.length - 1]); return; }
   const a = draftAnn(tool, pageNum, TWO_CLICK_TOOLS.has(tool) ? [clean[0], clean[clean.length - 1]] : clean);
+  if (a.kind === "cloud_review") {
+    State.nextIssueNumber++;
+    addAnnotation(a, { select: true });
+    setTimeout(() => document.getElementById("annBody")?.focus(), 30);
+    toast("Issue #" + a.issueNumber + " added. Type the comment in the panel.");
+    return;
+  }
   addAnnotation(a, { select: false });
   if (MEASURE_KINDS.has(a.kind)) setStatus(KIND_LABELS[a.kind] + ": " + measureOf(a).label + " — " + scaleText(pageNum));
 }
@@ -1365,6 +1510,12 @@ function attachToolHandlers(container, pageNum) {
     if (e.button !== 0) return;
     if (e.target.closest(".text-editor")) return;
     if (State.editingId) { stopEditing(); }
+    if (State.moveTip) { // second step of Move text: this click sets where the text goes
+      const m = State.annotations[State.moveTip.id];
+      const same = State.moveTip.pageNum === pageNum;
+      State.moveTip = null;
+      if (m && same) { const raw0 = eventPoint(e, container); m.x = raw0.x; m.y = raw0.y; renderAnnotationsForPage(pageNum); markDirty(); setStatus(TOOL_HINTS[State.activeTool] || "Ready"); return; }
+    }
     if (pageNum !== State.currentPage) { // working on another page of a multi-page view
       State.currentPage = pageNum; updatePageUI(); savePosition();
       if (State.activeTab === "measure") UI.renderRibbon();
@@ -1437,10 +1588,17 @@ function attachToolHandlers(container, pageNum) {
     }
     if (tool.startsWith("sym_")) {
       const sym = tool.slice(4);
-      addAnnotation(newAnn("symbol", pageNum, { sym, x: raw.x, y: raw.y, rotation: 0, size: State.toolSymbolSize, label: SYMBOL_DEFAULTS[sym] || "", fontSize: 10, dash: "solid" }), { select: false });
+      const extra = sym === "tick" ? { color: "#16a34a" } : sym === "cross" ? { color: "#dc2626" } : {};
+      let label = SYMBOL_DEFAULTS[sym] || "";
+      if (sym === "revision") label = String(nextRevisionNumber());
+      if (sym === "count") label = String(countOnPage(pageNum) + 1);
+      const sa = newAnn("symbol", pageNum, { sym, x: raw.x, y: raw.y, rotation: 0, size: State.toolSymbolSize * (sym === "count" ? 0.8 : 1), label, fontSize: 10, dash: "solid", ...extra });
+      addAnnotation(sa, { select: sym === "caret" || sym === "revision" });
+      if (sym === "count") setStatus(`Count on page ${pageNum}: ${countOnPage(pageNum)}. Total in this file: ${countOnPage()}.`);
+      if (sym === "caret") setTimeout(() => { const f = document.querySelector('#propsBody [data-prop="label"], [data-prop="label"]'); if (f) { f.focus(); f.select(); } }, 30);
       return;
     }
-    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout" || tool === "copytext") {
+    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout" || tool === "copytext" || tool === "movetext" || tool === "notetext") {
       drag = { mode: "box", tool, p0: raw, p1: raw };
       layer.setPointerCapture(e.pointerId);
     }
@@ -1451,6 +1609,11 @@ function attachToolHandlers(container, pageNum) {
     if (!drag && State.activeTool === "select") {
       const overLink = !e.target.closest("[data-ann-id],[data-handle]") && linkAt(pageNum, raw.x, raw.y);
       layer.style.cursor = overLink ? "pointer" : cursorFor("select");
+    }
+    if (!drag && State.moveTip && State.moveTip.pageNum === pageNum) {
+      const m = State.annotations[State.moveTip.id];
+      if (m) { m.x = raw.x; m.y = raw.y; renderAnnotationsForPage(pageNum); }
+      return;
     }
     const d = State.draft;
     if (!drag && d && d.pageNum === pageNum) {
@@ -1511,7 +1674,8 @@ function attachToolHandlers(container, pageNum) {
       const x = Math.min(drag.p0.x, raw.x), y = Math.min(drag.p0.y, raw.y), w = Math.abs(raw.x - drag.p0.x), h = Math.abs(raw.y - drag.p0.y);
       let tmp;
       if (TEXT_MARKUP.has(drag.tool) || drag.tool === "copytext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#0ea5e9", strokeWidth: 1, dash: "dashed", fill: "#0ea5e91a" });
-      else if (drag.tool === "text") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#9ca3af", strokeWidth: 1, dash: "dashed" });
+      else if (drag.tool === "text" || drag.tool === "notetext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#9ca3af", strokeWidth: 1, dash: "dashed" });
+      else if (drag.tool === "movetext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: State.toolColor, strokeWidth: 1, dash: "dashed" });
       else if (drag.tool === "callout") tmp = calloutAnn(pageNum, drag.p0, raw);
       else tmp = boxAnn(drag.tool, pageNum, x, y, w, h);
       drawPreview(layer, tmp);
@@ -1566,6 +1730,21 @@ function attachToolHandlers(container, pageNum) {
           : { x, y, width: Math.max(w, 30), height: Math.max(h, fs * LINE_H + 5), fontSize: fs, text: "", bold: false, italic: false, dash: "solid" });
         setActiveTool("select");
         addAnnotation(a, { edit: true });
+        return;
+      }
+      if (tool === "notetext") {
+        const fs = State.toolFontSize;
+        const a = newAnn("text", pageNum, { x: clicked ? p0.x : x, y: clicked ? p0.y - fs * 0.6 : y, width: clicked ? 200 : Math.max(w, 60), height: clicked ? fs * LINE_H + 5 : Math.max(h, fs * LINE_H + 5), fontSize: fs, text: "NOTE: ", bold: false, italic: false, dash: "solid", fill: "#fef9c3", border: true, color: "#b91c1c", strokeWidth: 1.5 });
+        setActiveTool("select");
+        addAnnotation(a, { edit: true });
+        return;
+      }
+      if (tool === "movetext") {
+        if (clicked) return;
+        const a = newAnn("movetext", pageNum, { bx: x, by: y, bw: w, bh: h, x: x + w / 2 + Math.max(60, w * 0.75), y: y + h / 2, label: "Move text", fontSize: 9, dash: "solid", strokeWidth: Math.min(State.toolStrokeWidth, 1.5) });
+        addAnnotation(a, { select: false });
+        State.moveTip = { id: a.id, pageNum };
+        setStatus("Now click where the text should go. Esc leaves the arrow where it is.");
         return;
       }
       if (tool === "callout") {
@@ -2103,6 +2282,7 @@ async function loadPdfBytes(bytes, fileName, filePath) {
   State.zoom = pos?.zoom ? clamp(pos.zoom, 0.25, 6) : await fitWidthZoom(1);
   UI.renderRibbon(); UI.renderSidebar(); UI.closeRightPanel();
   await renderPage(startPage, { keepScroll: false });
+  renderFloatBar();
   setStatus(`Opened ${State.fileName}, ${pdf.numPages} page${pdf.numPages > 1 ? "s" : ""}` + (State.encrypted ? ". This file is password protected: you can mark it up, but saving needs an unlocked copy." : ""));
   if (!State.encrypted) suggestOcrIfScanned();
   return true;
@@ -2257,7 +2437,10 @@ function mapAnnPoints(a, f, dRot = 0) {
   };
   if (a.quads) a.quads = a.quads.map(q => { const b = box(q.x, q.y, q.width, q.height); return { x: b.x, y: b.y, width: b.w, height: b.h }; });
   if (a.points) a.points = a.points.map(p => pt(p.x, p.y));
-  if (a.kind === "callout") { const b = box(a.bx, a.by, a.bw, a.bh); a.bx = b.x; a.by = b.y; a.bw = b.w; a.bh = b.h; }
+  if (a.kind === "callout" || a.kind === "movetext") {
+    const b = box(a.bx, a.by, a.bw, a.bh); a.bx = b.x; a.by = b.y; a.bw = b.w; a.bh = b.h;
+    const t = pt(a.x, a.y); a.x = t.x; a.y = t.y; return;
+  }
   if (typeof a.x2 === "number") { const p = pt(a.x, a.y), q = pt(a.x2, a.y2); a.x = p.x; a.y = p.y; a.x2 = q.x; a.y2 = q.y; return; }
   if (a.kind === "stamp") {
     const c = pt(a.x + a.width / 2, a.y + a.height / 2);
@@ -2946,6 +3129,8 @@ function annSummary(a) {
   if (a.kind === "stamp") return a.text + (a.sub ? " · " + a.sub : "");
   if (a.kind === "symbol") return (G.SYMBOLS[a.sym] || "Symbol") + (a.label ? " · " + a.label : "");
   if (a.kind === "udl") return a.label || "";
+  if (a.kind === "symbol" && a.sym === "revision") return "Revision " + (a.label || "") + (a.body ? " · " + a.body : "");
+  if (["rebar", "section", "dimq", "movetext", "textsize", "opening", "deletebox", "stirrup"].includes(a.kind)) return a.label || "";
   if (a.kind === "sticky") return a.body || "(empty note)";
   if (a.kind.startsWith("form_")) return a.name || "";
   return a.body || "";
@@ -2981,9 +3166,9 @@ function renderCommentsList() {
 const MARKUP_FILTERS = {
   all: () => true,
   measure: (a) => MEASURE_KINDS.has(a.kind),
-  review: (a) => a.kind === "cloud_review" || a.kind === "stamp",
+  review: (a) => ["cloud_review", "stamp", "movetext", "textsize", "dimq", "opening", "deletebox"].includes(a.kind) || (a.kind === "symbol" && ["revision", "tick", "cross", "caret", "count"].includes(a.sym)),
   text: (a) => ["text", "callout", "sticky", "highlight", "underline", "strike"].includes(a.kind),
-  structural: (a) => a.kind === "symbol" || a.kind === "udl",
+  structural: (a) => ["udl", "rebar", "stirrup", "section"].includes(a.kind) || (a.kind === "symbol" && !["revision", "tick", "cross", "caret", "count"].includes(a.sym)),
   shapes: (a) => ["rect", "ellipse", "cloud", "cloudpoly", "line", "arrow", "polyline", "polygon", "freehand", "image"].includes(a.kind),
   forms: (a) => a.kind.startsWith("form_"),
 };
@@ -2997,7 +3182,7 @@ function filteredMarkups() {
 
 function renderMarkupsList() {
   const list = filteredMarkups();
-  const opts = [["all", "All markups"], ["measure", "Measurements"], ["review", "Review clouds and stamps"], ["text", "Text and notes"], ["structural", "Structural symbols"], ["shapes", "Shapes and lines"], ["forms", "Form fields"]];
+  const opts = [["all", "All markups"], ["measure", "Measurements"], ["review", "Review marks and stamps"], ["text", "Text and notes"], ["structural", "Structural marks and rebar"], ["shapes", "Shapes and lines"], ["forms", "Form fields"]];
   let html = `<div class="side-row"><select id="markupFilter" class="side-input">${opts.map(([v, l]) => `<option value="${v}" ${State.markupFilter.type === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>
     <input type="search" id="markupSearch" class="side-input" placeholder="Search markups…" value="${escHtml(State.markupFilter.q)}" />
     <div class="side-heading">${list.length} markup${list.length === 1 ? "" : "s"} <a href="#" onclick="exportMarkupsCsv();return false;">Export CSV</a></div>`;
@@ -3096,8 +3281,19 @@ function getReviewItems() {
   return Object.values(State.annotations).filter(a => a.kind === "cloud_review").sort((a, b) => (a.issueNumber || 0) - (b.issueNumber || 0));
 }
 
+const getRevisions = () => symbolsOf("revision").sort((a, b) => (parseInt(a.label, 10) || 0) - (parseInt(b.label, 10) || 0));
+function revisionTable() {
+  const revs = getRevisions();
+  if (!revs.length) return "";
+  return `<h4 style="margin:14px 0 6px">Revisions: ${revs.length}</h4><div style="max-height:200px;overflow:auto"><table class="review-table"><thead><tr><th>Rev</th><th>Page</th><th>Author</th><th>What changed</th><th></th></tr></thead><tbody>${revs.map(a => `<tr><td><strong>${escHtml(a.label || "")}</strong></td><td style="text-align:center">${a.pageNumber}</td><td>${escHtml(a.author)}</td><td>${a.body ? escHtml(a.body) : "<em style='color:#9ca3af'>(not described)</em>"}</td><td><button onclick="closeModal();UI.jumpTo('${a.id}')">Go</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+
 window.showReviewList = () => {
   const items = getReviewItems();
+  if (!items.length && getRevisions().length) {
+    showModal(`<h3>Design review list</h3><p>No review clouds yet.</p>${revisionTable()}<div class="actions"><button onclick="exportReviewList('csv')">Export CSV</button><button class="primary" onclick="closeModal()">Close</button></div>`, { wide: true });
+    return;
+  }
   if (!items.length) {
     showModal(`<h3>Design review list</h3><p>No review clouds yet. Use <strong>Review Cloud</strong> on the Annotate tab to circle an issue on the drawing and write the comment.</p><div class="actions"><button class="primary" onclick="closeModal()">OK</button></div>`);
     return;
@@ -3114,17 +3310,18 @@ window.showReviewList = () => {
   }).join("");
   showModal(`<h3>Design review list: ${items.length} issue${items.length > 1 ? "s" : ""}</h3>
     <p style="margin:0 0 8px">${Object.entries(counts).map(([s, n]) => `<span class="status" style="background:${REVIEW_STATUS_COLORS[s]};color:#fff">${n} ${s}</span>`).join(" ")}</p>
-    <div style="max-height:320px;overflow:auto"><table class="review-table"><thead><tr><th>#</th><th>Page</th><th>Status</th><th>Author</th><th>Comment</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="max-height:320px;overflow:auto"><table class="review-table"><thead><tr><th>#</th><th>Page</th><th>Status</th><th>Author</th><th>Comment</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>${revisionTable()}
     <div class="actions"><button onclick="exportReviewList('csv')">Export CSV</button><button onclick="exportReviewList('txt')">Export TXT</button><button class="primary" onclick="closeModal()">Close</button></div>`, { wide: true });
 };
 
 window.exportReviewList = (format) => {
-  const items = getReviewItems();
-  if (!items.length) { toast("No review clouds to export"); return; }
+  const items = getReviewItems(), revs = getRevisions();
+  if (!items.length && !revs.length) { toast("No review clouds to export"); return; }
   let content;
   if (format === "csv") {
     const rows = [["Issue #", "Page", "Status", "Author", "Date", "Comment", "Replies"]];
     for (const a of items) rows.push([a.issueNumber, a.pageNumber, a.reviewStatus || "open", a.author, new Date(a.createdAt).toLocaleString(), a.body || "", commentsOf(a.id).map(c => c.author + ": " + c.body).join(" | ")]);
+    for (const a of revs) rows.push(["Rev " + (a.label || ""), a.pageNumber, "revision", a.author, new Date(a.createdAt).toLocaleString(), a.body || "", ""]);
     content = "\ufeff" + rows.map(r => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
   } else {
     content = `DESIGN REVIEW: ${State.fileName || "document"}\r\nGenerated: ${new Date().toLocaleString()}\r\nIssues: ${items.length}\r\n${"=".repeat(60)}\r\n\r\n`;
@@ -3133,6 +3330,7 @@ window.exportReviewList = (format) => {
       for (const c of commentsOf(a.id)) content += `  Reply from ${c.author}: ${c.body}${c.status && c.status !== "none" ? ` [${c.status}]` : ""}\r\n`;
       content += "-".repeat(60) + "\r\n";
     }
+    for (const a of revs) content += `Revision ${a.label || ""}, page ${a.pageNumber}, by ${a.author}: ${a.body || "(not described)"}\r\n`;
   }
   saveTextFile(content, baseName() + "-review." + (format === "csv" ? "csv" : "txt"), format === "csv" ? "text/csv" : "text/plain");
 };
@@ -3179,7 +3377,7 @@ function viewControls() {
     <div class="style-row"><button class="mini" onclick="prevPage()" title="Previous page">‹</button><input type="number" id="pageInput" value="${State.currentPage}" min="1" style="width:44px;text-align:center" onchange="goToPage(this.value)" /><span id="pageCount">/ ${State.pdf ? State.pdf.numPages : 0}</span><button class="mini" onclick="nextPage()" title="Next page">›</button></div></div>`);
 }
 
-const STAMP_GROUPS = [["Status", ["approved", "reviewed", "received", "completed", "rejected"]], ["Shop drawing review", ["net", "mcn", "rr"]], ["Document", ["draft", "prelim", "final", "forcon", "confidential", "void"]]];
+const STAMP_GROUPS = [["Status", ["approved", "reviewed", "received", "completed", "rejected"]], ["Drawing review", ["aan", "na", "fyi"]], ["Shop drawing review", ["net", "mcn", "rr"]], ["Document", ["draft", "prelim", "final", "forcon", "confidential", "void"]]];
 State.stampKey = State.stampKey || "approved";
 function stampPicker() {
   return `<div class="style-col"><select id="stampSelect" title="Stamp">${STAMP_GROUPS.map(([g, keys]) => `<optgroup label="${g}">${keys.map(k => `<option value="${k}" ${State.stampKey === k ? "selected" : ""}>${STAMPS[k].text}</option>`).join("")}</optgroup>`).join("")}</select>
@@ -3225,12 +3423,43 @@ function RIBBON_MEASURE() {
         <button class="mini wide" onclick="UI.switchSidebar('markups');State.markupFilter.type='measure';UI.renderSidebar()">Measurements list</button></div>`)
     + styleControls({ dash: false });
 }
+// Small line icons for the engineering tools (16 × 16)
+const ENG_ICONS = {
+  bar_straight: '<path d="M2 8h12"/><circle cx="2.5" cy="8" r="1.4" fill="currentColor"/><circle cx="13.5" cy="8" r="1.4" fill="currentColor"/>',
+  bar_l: '<path d="M2 4h11v9"/>', bar_135: '<path d="M2 5h11l-4 5"/>', bar_u: '<path d="M3 3v10h10V3"/>', bar_lap: '<path d="M1 6.5h10M5 9.5h10"/>',
+  stirrup: '<rect x="3" y="3" width="10" height="10" rx="2"/><path d="M4.5 3l3 3M3 4.5l3 3"/>',
+  section: '<path d="M2 8h12" stroke-dasharray="3 1.5 .5 1.5"/><path d="M2.5 8V3M13.5 8V3"/><path d="M1 4.5l1.5-2 1.5 2M12 4.5l1.5-2 1.5 2"/>',
+  movetext: '<rect x="1.5" y="3" width="6" height="4" stroke-dasharray="2 1"/><path d="M7.5 9l5 3"/><path d="M10.5 12.6l2.2-.5-.9-2"/>',
+  textsize: '<rect x="1.5" y="4" width="13" height="8" stroke-dasharray="2 1"/><path d="M4 10l2-4.5L8 10M4.8 8.4h2.4M10 10V7M9 7h2"/>',
+  notetext: '<rect x="2" y="2.5" width="12" height="11" rx="1" fill="#fef9c3"/><path d="M4.5 6h7M4.5 8.5h7M4.5 11h4"/>',
+  dimq: '<path d="M2 11h12M2 9v4M14 9v4"/><path d="M6.5 5.5a1.5 1.5 0 113 0c0 1-1.5 1.2-1.5 2.3M8 9.3v.2"/>',
+  opening: '<rect x="2" y="3" width="12" height="10"/><path d="M2 3l12 10M14 3L2 13"/>',
+  deletebox: '<rect x="2" y="3" width="12" height="10"/><path d="M2 7l4-4M2 11l8-8M4 13l10-10M8 13l6-6"/>',
+};
+const engIcon = (k) => `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${ENG_ICONS[k]}</svg>`;
+
 function RIBBON_ENGINEERING() {
   const sym = (k, icon, l, t) => `<button class="rbtn ${State.activeTool === "sym_" + k ? "active" : ""}" data-tool="sym_${k}" title="${escHtml(t || l)}"><span class="icon">${icon}</span><span class="text">${l}</span></button>`;
-  return group("Supports", sym("pin", "△", "Pinned") + sym("roller", "◬", "Roller") + sym("fixed", "▥", "Fixed"))
-    + group("Loads", sym("pointload", "↓", "Point Load") + toolBtn("udl", "⇊", "UDL", "Distributed load: click start and end") + sym("moment", "↻", "Moment"))
-    + group("Drawing", sym("north", "⬆", "North") + toolBtn("dimension", "📏", "Dimension", "Dimension line with the real length") + toolBtn("callout", "↖T", "Callout") + toolBtn("cloud_review", "☁", "Review Cloud"))
-    + group("Symbol size", `<div class="style-col"><div class="style-row"><input type="range" min="12" max="72" step="2" id="symSize" value="${State.toolSymbolSize}" /><span id="symSizeVal">${State.toolSymbolSize}</span></div><span class="hint-text">Click the page to place a symbol. Select it to edit its label or rotate it.</span></div>`)
+  const eng = (tool, l, t) => toolBtn(tool, engIcon(tool), l, t);
+  return group("Rebar", eng("bar_straight", "Straight", "Straight bar: click both ends") + eng("bar_l", "L bend", "Bar with a 90° bend: click the start, then the bent end")
+      + eng("bar_135", "135° hook", "Bar with a 135° hook at the end") + eng("bar_u", "U bar", "U bar: click both ends")
+      + eng("bar_lap", "Lap", "Lap splice: click both ends of the lap") + eng("stirrup", "Stirrup", "Stirrup or tie: drag around the bars"), "compact")
+    + group("Text review", eng("movetext", "Move text", "Box the text, then click where it should go") + eng("textsize", "Text size", "Box text whose size is wrong and note the right size")
+      + eng("notetext", "Instruction", "Instruction note box") + sym("caret", "‸", "Insert text", "Caret where text is missing")
+      + toolBtn("strike", "<s>S</s>", "Strike text", "Strike through text to remove (S)") + eng("dimq", "Dim missing", "Mark where a dimension is missing"), "compact")
+    + group("Check", sym("tick", "✓", "Checked", "Mark an item as checked") + sym("cross", "✗", "Wrong", "Mark an item as wrong")
+      + sym("revision", "△", "Revision", "Numbered revision triangle, listed in the review list") + sym("count", "#", "Count", "Count items, the total shows below")
+      + eng("opening", "Opening", "Slab or wall opening") + eng("deletebox", "Delete", "Hatched mark for what should be removed"), "compact")
+    + group("Drawing marks", sym("grid", "Ⓐ", "Grid bubble") + sym("detail", "⊖", "Detail mark", "Detail number over sheet number")
+      + eng("section", "Section cut", "Section cut: click both ends") + sym("level", "▽", "Level", "Level mark (FFL, SSL)")
+      + sym("north", "⬆", "North") + toolBtn("dimension", "📏", "Dimension", "Dimension line with the real length")
+      + toolBtn("callout", "↖T", "Callout") + toolBtn("cloud_review", "☁", "Review Cloud") + toolBtn("cloudpoly", "☁⬠", "Cloud polygon", "Cloud around any outline, right-click to finish"), "compact")
+    + group("Stamps", toolBtn("stamp_approved", "✔", "Approved") + toolBtn("stamp_aan", "✔", "As noted", "Approved as noted")
+      + toolBtn("stamp_rr", "↺", "Revise", "Revise and resubmit") + toolBtn("stamp_na", "✖", "Not approved") + toolBtn("stamp_fyi", "ℹ", "For info", "For information"), "compact")
+    + group("Steel", sym("weld", "⊿", "Weld") + sym("bolts", "⁘", "Bolts", "Bolt group"), "compact")
+    + group("Supports", sym("pin", "△", "Pinned") + sym("roller", "◬", "Roller") + sym("fixed", "▥", "Fixed"), "compact")
+    + group("Loads", sym("pointload", "↓", "Point Load") + toolBtn("udl", "⇊", "UDL", "Distributed load: click start and end") + sym("moment", "↻", "Moment"), "compact")
+    + group("Symbol size", `<div class="style-col"><div class="style-row"><input type="range" min="12" max="72" step="2" id="symSize" value="${State.toolSymbolSize}" /><span id="symSizeVal">${State.toolSymbolSize}</span></div><span class="hint-text">Select a mark to edit its label, bar shape or side.</span></div>`)
     + styleControls();
 }
 function RIBBON_PAGE() {
@@ -3252,7 +3481,7 @@ function RIBBON_TOOLS() {
 }
 function RIBBON_VIEW() {
   return group("Theme & Help", ico(State.darkMode ? "☀" : "🌙", State.darkMode ? "Light Mode" : "Dark Mode", "toggleDarkMode()") + ico("⌨", "Shortcuts", "showShortcutsModal()") + ico("🔍", "Find", "openSearch()"))
-    + group("Page Display", Object.keys(VIEW_MODES).map(m => `<button class="rbtn${State.viewMode === m ? " active" : ""}" onclick="setViewMode('${m}')" title="${VIEW_MODES[m]}"><span class="icon">${VIEW_ICONS[m]}</span><span class="text">${{ single: "Single", continuous: "Scrolling", two: "Two Pages", "two-continuous": "Two Scrolling" }[m]}</span></button>`).join("") + ico("⛶", "Full Screen", "toggleFullScreen()", "Full screen for reading (F11)"))
+    + group("Page Display", Object.keys(VIEW_MODES).map(m => `<button class="rbtn${State.viewMode === m ? " active" : ""}" onclick="setViewMode('${m}')" title="${VIEW_MODES[m]}"><span class="icon">${VIEW_ICONS[m]}</span><span class="text">${{ single: "Single", continuous: "Scrolling", two: "Two Pages", "two-continuous": "Two Scrolling" }[m]}</span></button>`).join("") + ico("⛶", "Full Screen", "toggleFullScreen()", "Full screen for reading (F11)") + `<button class="rbtn${State.floatBar ? " active" : ""}" onclick="toggleFloatBar()" title="Show a small drawing toolbar over the page (Shift+T)"><span class="icon">✎</span><span class="text">Draw Toolbar</span></button>`)
     + group("Zoom", ico("+", "Zoom In", "zoomIn()") + ico("−", "Zoom Out", "zoomOut()") + ico("1:1", "100%", "setZoom(1)") + ico("↔", "Fit Width", "fitWidth()") + ico("▣", "Fit Page", "fitPage()"))
     + group("Rotation", ico("⟳", "Rotate View", "rotateView()", "Turn the view only; the file isn't changed") + ico("↑", "Reset", "rotateView(0)"))
     + group("Panels", ico("📑", "Pages", "UI.switchSidebar('thumbs')") + ico("✎", "Markups", "UI.switchSidebar('markups')") + ico("💬", "Comments", "UI.switchSidebar('comments')") + ico("🔖", "Bookmarks", "UI.switchSidebar('bookmarks')") + ico("🗂", "Layers", "UI.switchSidebar('layers')"));
@@ -3271,6 +3500,44 @@ function styleSelected(key, fn) {
 }
 const strokeKinds = (a) => !["sticky", "image", "stamp", "highlight"].includes(a.kind);
 const fillKinds = new Set(["rect", "ellipse", "cloud", "cloudpoly", "polygon", "area", "text", "callout"]);
+
+// Floating draw toolbar: the drawing tools in a small bar over the page that
+// can be dragged anywhere. Its place and whether it shows are remembered.
+const FLOAT_TOOLS = [
+  ["select", "🖱", "Select (V)"], ["freehand", "✏️", "Pen (P)"], ["line", "╱", "Line (L)"], ["arrow", "→", "Arrow (A)"],
+  ["rect", "▭", "Rectangle (R)"], ["ellipse", "◯", "Ellipse (O)"], ["polyline", "⌇", "Polyline, right-click to finish"], ["polygon", "⬠", "Polygon, right-click to finish"],
+  ["cloud", "☁", "Cloud (C)"], ["cloudpoly", "☁⬠", "Cloud polygon, right-click to finish"],
+  ["cloud_review", "☁#", "Review cloud with comment (D)"], ["cloudpoly_review", "⬠#", "Review cloud polygon with comment, right-click to finish"],
+  ["text", "T", "Text box (T)"], ["callout", "↖T", "Callout (K)"], ["dimension", "📏", "Measure length (M)"], ["eraser", "⌫", "Eraser (E)"],
+];
+State.floatBar = localStorage.getItem("opdf-floatbar") === "1";
+function renderFloatBar() {
+  let bar = document.getElementById("floatBar");
+  if (!State.floatBar || !State.pdf) { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "floatBar"; bar.className = "float-bar";
+    document.body.appendChild(bar);
+    const pos = JSON.parse(localStorage.getItem("opdf-floatbar-pos") || "null");
+    const v = document.getElementById("viewer").getBoundingClientRect();
+    bar.style.left = Math.max(0, Math.min(window.innerWidth - 60, pos?.x ?? v.left + 12)) + "px";
+    bar.style.top = Math.max(0, Math.min(window.innerHeight - 60, pos?.y ?? v.top + 12)) + "px";
+  }
+  bar.innerHTML = `<span class="fb-grip" title="Drag to move">⋮⋮</span>` + FLOAT_TOOLS.map(([t, icon, title]) => `<button class="fb-btn${State.activeTool === t ? " active" : ""}" data-tool="${t}" title="${escHtml(title)}">${icon}</button>`).join("") + `<button class="fb-btn fb-close" title="Hide the toolbar" onclick="toggleFloatBar()">×</button>`;
+  bar.querySelectorAll(".fb-btn[data-tool]").forEach(b => { b.onclick = () => setActiveTool(b.dataset.tool); });
+  const grip = bar.querySelector(".fb-grip");
+  grip.onpointerdown = (e) => {
+    const r = bar.getBoundingClientRect(), dx = e.clientX - r.left, dy = e.clientY - r.top;
+    grip.setPointerCapture(e.pointerId);
+    grip.onpointermove = (ev) => { bar.style.left = Math.max(0, Math.min(window.innerWidth - 40, ev.clientX - dx)) + "px"; bar.style.top = Math.max(0, Math.min(window.innerHeight - 30, ev.clientY - dy)) + "px"; };
+    grip.onpointerup = () => { grip.onpointermove = null; localStorage.setItem("opdf-floatbar-pos", JSON.stringify({ x: parseFloat(bar.style.left), y: parseFloat(bar.style.top) })); };
+  };
+}
+window.toggleFloatBar = () => {
+  State.floatBar = !State.floatBar;
+  localStorage.setItem("opdf-floatbar", State.floatBar ? "1" : "0");
+  renderFloatBar(); UI.renderRibbon();
+};
 
 function attachRibbonHandlers() {
   document.querySelectorAll("#ribbon .rbtn[data-tool]").forEach(btn => { btn.onclick = () => setActiveTool(btn.dataset.tool); });
@@ -3387,7 +3654,13 @@ function propertiesHtml(a) {
     if (a.kind === "text") h += `<div class="row2"><label class="inline"><input type="checkbox" data-prop="bold" ${a.bold ? "checked" : ""} /> Bold</label><label class="inline"><input type="checkbox" data-prop="italic" ${a.italic ? "checked" : ""} /> Italic</label></div>`;
   }
   if (a.kind === "stamp") h += fld("Stamp text", `<input type="text" data-prop="text" value="${escHtml(a.text || "")}" />`) + fld("Second line", `<input type="text" data-prop="sub" value="${escHtml(a.sub || "")}" />`);
-  if (a.kind === "symbol" || a.kind === "udl") h += fld("Label", `<input type="text" data-prop="label" value="${escHtml(a.label || "")}" />`) + fld("Size", `<input type="number" data-prop="size" data-num="1" min="8" max="200" value="${Math.round(a.size || 28)}" />`);
+  if (["rebar", "section", "dimq", "movetext", "textsize", "opening", "deletebox", "stirrup"].includes(a.kind)) h += fld(a.kind === "section" ? "Section letter" : a.kind === "rebar" ? "Bar label (for example 3-T16 @150)" : "Label", `<input type="text" data-prop="label" value="${escHtml(a.label || "")}" />`);
+  if (a.kind === "rebar") {
+    h += fld("Shape", `<select data-prop="shape">${[["straight", "Straight"], ["lbend", "L bend (90°)"], ["hook135", "135° hook"], ["ubar", "U bar"], ["lap", "Lap splice"]].map(([v, l]) => `<option value="${v}" ${a.shape === v ? "selected" : ""}>${l}</option>`).join("")}</select>`);
+    if (a.shape !== "straight") h += fld(a.shape === "lap" ? "Lap overhang (pt)" : "Bend length (pt)", `<div class="row2"><input type="number" data-prop="hook" data-num="1" min="2" max="400" value="${Math.round(a.hook || 14)}" /><button class="panel-btn" onclick="UI.flipSelected()">⇅ Flip side</button></div>`);
+  }
+  if (a.kind === "section") h += fld("View direction", `<button class="panel-btn" onclick="UI.flipSelected()">⇅ Flip arrows</button>`);
+  if (a.kind === "symbol" || a.kind === "udl") h += fld(a.kind === "symbol" && a.sym === "caret" ? "Text to insert" : a.kind === "symbol" && a.sym === "detail" ? "Detail / sheet (for example 1/S-201)" : "Label", `<input type="text" data-prop="label" value="${escHtml(a.label || "")}" />`) + fld("Size", `<input type="number" data-prop="size" data-num="1" min="8" max="200" value="${Math.round(a.size || 28)}" />`);
   if (a.kind === "symbol" || a.kind === "stamp") h += fld("Rotation (degrees)", `<div class="row2"><input type="number" data-prop="rotation" data-num="1" step="15" value="${a.rotation || 0}" /><button class="panel-btn" onclick="UI.rotateSelected(-90)">↺ 90°</button><button class="panel-btn" onclick="UI.rotateSelected(90)">↻ 90°</button></div>`);
   if (a.kind.startsWith("form_")) h += fld("Field name", `<input type="text" data-prop="name" value="${escHtml(a.name || "")}" />`) + (a.kind === "form_radio" ? `<p class="side-note">Radio buttons with the same name form one group.</p>` : "");
   if (!["sticky", "image", "stamp", "highlight", "underline", "strike"].includes(a.kind) && !a.kind.startsWith("form_")) {
@@ -3399,7 +3672,8 @@ function propertiesHtml(a) {
   if (fillKinds.has(a.kind)) h += fld("Fill", `<div class="row2"><label class="inline"><input type="checkbox" data-fill="on" ${a.fill ? "checked" : ""} /> Fill</label><input type="color" data-fill="color" value="${parseColor(a.fill || a.color).hex}" /></div>`);
   if (a.fontSize != null && !["stamp"].includes(a.kind)) h += fld("Font size (pt)", `<input type="number" data-prop="fontSize" data-num="1" min="4" max="144" value="${a.fontSize}" />`);
   h += fld("Opacity", `<input type="range" data-prop="opacity" data-num="1" min="0.1" max="1" step="0.05" value="${a.opacity ?? 1}" />`);
-  if (!isReview) h += fld(a.kind === "sticky" ? "Note" : "Note (shown in the comments list)", `<textarea id="annBody" data-prop="body" rows="3" placeholder="${a.kind === "sticky" ? "Type your note…" : "Optional"}">${escHtml(a.body || "")}</textarea>`);
+  const isRev = a.kind === "symbol" && a.sym === "revision";
+  if (!isReview) h += fld(a.kind === "sticky" ? "Note" : isRev ? "What changed (shown in the review list)" : "Note (shown in the comments list)", `<textarea id="annBody" data-prop="body" rows="3" placeholder="${a.kind === "sticky" ? "Type your note…" : isRev ? "Describe the revision…" : "Optional"}">${escHtml(a.body || "")}</textarea>`);
   h += fld("Author", `<input type="text" data-prop="author" value="${escHtml(a.author || "")}" />`);
   h += `<label>Replies (${comments.length})</label>` + comments.map(c => `<div class="panel-card"><div class="pc-head"><strong>${escHtml(c.author)}</strong><span>${new Date(c.createdAt).toLocaleString()}</span></div><div>${escHtml(c.body)}</div>${c.status && c.status !== "none" ? `<span class="status ${escHtml(c.status)}">${escHtml(c.status)}</span>` : ""}</div>`).join("")
     + `<textarea id="replyBody" rows="2" placeholder="Type a reply…"></textarea>
@@ -3429,6 +3703,7 @@ function bindProperties(a) {
       if (a.kind === "stamp" && ["text", "sub"].includes(prop)) { const c = { x: a.x + a.width / 2, y: a.y + a.height / 2 }; const s = stampSize(a.text, a.sub, a.fontSize || 12); a.width = s.width; a.height = s.height; a.x = c.x - s.width / 2; a.y = c.y - s.height / 2; }
       if (prop === "author" || prop === "body" || prop === "text" || prop === "label") { clearTimeout(listTimer); listTimer = setTimeout(() => UI.renderSidebarIfList(), 300); }
       markDirty(); refreshAnnotations();
+      if (prop === "shape") { if (a.shape === "lap" && /^T\d/.test(a.label || "")) a.label = BAR_LABELS.lap; refreshAnnotations(); UI.refreshProperties(); return; }
       if (MEASURE_KINDS.has(a.kind)) { const mv = body.querySelector(".measure-box .mv"); if (mv) mv.textContent = measureOf(a).label; }
     });
   });
@@ -3561,6 +3836,11 @@ const UI = {
   },
   // Kept for older callers
   openCommentPanel: function (id) { selectAnnotation(id); },
+  flipSelected: function () {
+    const a = State.annotations[State.selectedAnnotationId]; if (!a) return;
+    snapshot(); a.side = a.side === -1 ? 1 : -1;
+    markDirty(); refreshAnnotations();
+  },
   rotateSelected: function (deg) {
     const a = State.annotations[State.selectedAnnotationId]; if (!a) return;
     snapshot(); a.rotation = (((a.rotation || 0) + deg) % 360 + 360) % 360;
@@ -3697,6 +3977,7 @@ function showShortcutsModal() {
     ${row("Space / Shift Space", "Scroll down / up")}
     ${row("I", "Select and copy text")}
     ${row("F11", "Full screen")}
+    ${row("Shift T", "Show or hide the floating draw toolbar")}
     ${row("Arrow keys with a markup selected", "Nudge it (Shift for 10×)")}
     ${row("Delete", "Delete the selected markup")}
     ${row("Right-click / Enter / double-click", "Finish a polyline, polygon, cloud polygon, area or perimeter")}
@@ -3746,6 +4027,7 @@ document.addEventListener("keydown", (e) => {
     if (document.getElementById("modalOverlay")) { closeModal(); return; }
     if (typing) return; // the text editor handles its own Esc
     if (State.draft) { cancelDraft(); return; }
+    if (State.moveTip) { State.moveTip = null; setStatus(TOOL_HINTS[State.activeTool] || "Ready"); return; }
     if (State.activeTool !== "select") { setActiveTool("select"); return; }
     if (State.selectedAnnotationId) { selectAnnotation(null); return; }
     UI.closeRightPanel();
@@ -3810,6 +4092,7 @@ document.addEventListener("keydown", (e) => {
   }
   if (e.key === "Home") { goToPage(1); return; }
   if (e.key === "End") { goToPage(State.pdf.numPages); return; }
+  if (e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); window.toggleFloatBar(); return; }
   const t = !e.altKey && TOOL_KEYS[e.key.toLowerCase()];
   if (t) {
     if (TOOL_TAB[t] && TOOL_TAB[t] !== State.activeTab && !document.querySelector(`#ribbon .rbtn[data-tool="${t}"]`)) UI.switchTab(TOOL_TAB[t]);

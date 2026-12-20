@@ -344,6 +344,24 @@ export const SYMBOLS = {
   pointload: "Point load",
   moment: "Moment",
   north: "North arrow",
+  grid: "Grid bubble",
+  detail: "Detail mark",
+  level: "Level mark",
+  revision: "Revision triangle",
+  tick: "Checked mark",
+  cross: "Wrong mark",
+  caret: "Insert text",
+  weld: "Weld symbol",
+  bolts: "Bolt group",
+  count: "Count mark",
+};
+
+// Symbols whose label sits inside the shape
+export const INNER_LABEL = new Set(["grid", "revision", "count"]);
+
+// Half-size of a symbol's box around its anchor, as [left, top, right, bottom] in units of s
+export const SYMBOL_EXTENT = {
+  level: [0.6, 0.9, 2.3, 0.1], weld: [0.1, 1.5, 2.5, 0.1], caret: [0.4, 1.3, 0.4, 0.1], bolts: [0.6, 0.6, 0.6, 1.1], detail: [0.7, 0.7, 0.7, 0.7],
 };
 
 export function symbolShapes(kind, x, y, rot, s, z = 1) {
@@ -402,6 +420,37 @@ export function symbolShapes(kind, x, y, rot, s, z = 1) {
       out.push({ d: B().ellipse(0, 0, s * 0.06, s * 0.06).toString(), fill: true });
       break;
     }
+    case "grid": out.push({ d: B().ellipse(0, 0, s * 0.5, s * 0.5).toString(), fill: false }); break;
+    case "count": out.push({ d: B().ellipse(0, 0, s * 0.36, s * 0.36).toString(), fill: false }); break;
+    case "detail": {
+      out.push({ d: B().ellipse(0, 0, s * 0.62, s * 0.62).toString(), fill: false });
+      out.push({ d: B().M(-s * 0.62, 0).L(s * 0.62, 0).toString(), fill: false });
+      break;
+    }
+    case "level": {
+      out.push({ d: B().M(-s * 0.3, -s * 0.52).L(s * 0.3, -s * 0.52).L(0, 0).Z().toString(), fill: false });
+      out.push({ d: B().M(0, 0).L(-s * 0.15, -s * 0.26).L(s * 0.15, -s * 0.26).Z().toString(), fill: true });
+      out.push({ d: B().M(-s * 0.55, 0).L(s * 2.2, 0).toString(), fill: false });
+      break;
+    }
+    case "revision": out.push({ d: B().M(0, -s * 0.62).L(s * 0.58, s * 0.38).L(-s * 0.58, s * 0.38).Z().toString(), fill: false }); break;
+    case "tick": out.push({ d: B().M(-s * 0.4, 0).L(-s * 0.1, s * 0.33).L(s * 0.45, -s * 0.4).toString(), fill: false }); break;
+    case "cross": out.push({ d: B().M(-s * 0.35, -s * 0.35).L(s * 0.35, s * 0.35).M(s * 0.35, -s * 0.35).L(-s * 0.35, s * 0.35).toString(), fill: false }); break;
+    case "caret": out.push({ d: B().M(-s * 0.3, 0).L(0, -s * 0.5).L(s * 0.3, 0).toString(), fill: false }); break;
+    case "weld": {
+      out.push({ d: B().M(0, 0).L(s * 0.9, -s * 0.9).L(s * 2.4, -s * 0.9).toString(), fill: false });
+      out.push({ d: B().M(0, 0).L(s * 0.06, -s * 0.3).L(s * 0.3, -s * 0.06).Z().toString(), fill: true });
+      out.push({ d: B().M(s * 1.4, -s * 0.9).L(s * 1.4, -s * 0.5).L(s * 1.8, -s * 0.9).Z().toString(), fill: true });
+      break;
+    }
+    case "bolts": {
+      for (const [bx, by] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const cx = bx * s * 0.32, cy = by * s * 0.32, r = s * 0.13;
+        out.push({ d: B().ellipse(cx, cy, r, r).toString(), fill: false });
+        out.push({ d: B().M(cx - r * 1.5, cy).L(cx + r * 1.5, cy).M(cx, cy - r * 1.5).L(cx, cy + r * 1.5).toString(), fill: false });
+      }
+      break;
+    }
     case "north": {
       out.push({ d: B().ellipse(0, 0, s * 0.62, s * 0.62).toString(), fill: false });
       out.push({ d: B().M(0, -s * 0.55).L(s * 0.22, s * 0.4).L(0, s * 0.22).Z().toString(), fill: true });
@@ -415,8 +464,67 @@ export function symbolShapes(kind, x, y, rot, s, z = 1) {
 // Where a symbol's text label goes (page points, before zoom)
 export function symbolLabelPos(kind, x, y, rot, s) {
   const r = (rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
-  const local = { pin: [0, s * 1.25], roller: [0, s * 1.3], fixed: [-s * 0.45, -s * 0.8], pointload: [0, -s * 1.8], moment: [0, -s * 0.85], north: [0, -s * 0.85] }[kind] || [0, s];
+  const local = { pin: [0, s * 1.25], roller: [0, s * 1.3], fixed: [-s * 0.45, -s * 0.8], pointload: [0, -s * 1.8], moment: [0, -s * 0.85], north: [0, -s * 0.85],
+    grid: [0, 0], revision: [0, s * 0.06], count: [0, 0], level: [s * 0.5, -s * 0.5], caret: [0, -s * 0.9], weld: [s * 1.65, -s * 1.22], bolts: [0, s * 0.85] }[kind] || [0, s];
   return { x: x + local[0] * c - local[1] * sn, y: y + local[0] * sn + local[1] * c };
+}
+
+// ---------- reinforcement bars and review lines ----------
+// A bar from p1 to p2. shape: straight, lbend (90° bend at p2), hook135 (135°
+// hook at p2), ubar (90° bends at both ends, same side) or lap (two bars
+// overlapping between p1 and p2). side (1 or -1) picks which way bends turn.
+export function barGeometry(a) {
+  const p1 = { x: a.x, y: a.y }, p2 = { x: a.x2, y: a.y2 };
+  const L = dist(p1, p2) || 1;
+  const u = { x: (p2.x - p1.x) / L, y: (p2.y - p1.y) / L };
+  const side = a.side === -1 ? -1 : 1;
+  const n = { x: -u.y * side, y: u.x * side };
+  const h = a.hook || 14;
+  const at = (p, d, k) => ({ x: p.x + d.x * k, y: p.y + d.y * k });
+  const lines = [], dots = [];
+  switch (a.shape) {
+    case "lbend": lines.push([p1, p2, at(p2, n, h)]); break;
+    case "hook135": { const d = { x: (-u.x + n.x) * Math.SQRT1_2, y: (-u.y + n.y) * Math.SQRT1_2 }; lines.push([p1, p2, at(p2, d, h)]); break; }
+    case "ubar": lines.push([at(p1, n, h), p1, p2, at(p2, n, h)]); break;
+    case "lap": {
+      const g = Math.max(1.5, (a.strokeWidth || 2.5) * 0.9), ext = Math.min(h * 2, L);
+      lines.push([at(at(p1, u, -ext), n, g), at(p2, n, g)]);
+      lines.push([at(p1, n, -g), at(at(p2, u, ext), n, -g)]);
+      break;
+    }
+    default: lines.push([p1, p2]); dots.push(p1, p2);
+  }
+  return { lines, dots, u, n, p1, p2 };
+}
+
+// Section cut line: thin line with view arrows and letters at both ends
+export function sectionGeometry(a, s) {
+  const p1 = { x: a.x, y: a.y }, p2 = { x: a.x2, y: a.y2 };
+  const L = dist(p1, p2) || 1;
+  const u = { x: (p2.x - p1.x) / L, y: (p2.y - p1.y) / L };
+  const side = a.side === -1 ? -1 : 1;
+  const n = { x: -u.y * side, y: u.x * side };
+  const arrow = (p) => {
+    const tip = { x: p.x + n.x * s * 0.8, y: p.y + n.y * s * 0.8 };
+    return { stem: [p, tip], head: [tip, { x: tip.x - n.x * s * 0.3 + u.x * s * 0.14, y: tip.y - n.y * s * 0.3 + u.y * s * 0.14 }, { x: tip.x - n.x * s * 0.3 - u.x * s * 0.14, y: tip.y - n.y * s * 0.3 - u.y * s * 0.14 }] };
+  };
+  return {
+    line: [p1, p2],
+    ends: [[{ x: p1.x - u.x * s * 0.2, y: p1.y - u.y * s * 0.2 }, { x: p1.x + u.x * s * 0.5, y: p1.y + u.y * s * 0.5 }], [{ x: p2.x - u.x * s * 0.5, y: p2.y - u.y * s * 0.5 }, { x: p2.x + u.x * s * 0.2, y: p2.y + u.y * s * 0.2 }]],
+    arrows: [arrow(p1), arrow(p2)],
+    labels: [{ x: p1.x - u.x * s * 0.6, y: p1.y - u.y * s * 0.6 }, { x: p2.x + u.x * s * 0.6, y: p2.y + u.y * s * 0.6 }],
+  };
+}
+
+// Diagonal hatch lines inside a rectangle (45°, spacing in points)
+export function hatchLines(x, y, w, h, spacing) {
+  const out = [];
+  for (let c = spacing; c < w + h; c += spacing) {
+    // line x' + y' = c in box coordinates, clipped to the box
+    const a = { x: Math.max(0, c - h), y: Math.min(h, c) }, b = { x: Math.min(w, c), y: Math.max(0, c - w) };
+    out.push([{ x: x + a.x, y: y + a.y }, { x: x + b.x, y: y + b.y }]);
+  }
+  return out;
 }
 
 // Uniformly distributed load between p1 and p2 (arrows on the "up" side)
