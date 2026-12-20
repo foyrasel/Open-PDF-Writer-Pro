@@ -13,7 +13,7 @@ pdfLibScript.src = "./pdf-lib.min.js";
 document.head.appendChild(pdfLibScript);
 await new Promise((resolve, reject) => { pdfLibScript.onload = resolve; pdfLibScript.onerror = reject; });
 
-const APP_VERSION = "2.3.0";
+const APP_VERSION = "2.3.1";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
@@ -3013,6 +3013,7 @@ window.downloadBytes = downloadBytes;
 async function saveBytesAs(bytes, name) {
   if (window.electronAPI?.electronSavePdf) {
     const saved = await window.electronAPI.electronSavePdf(bytes, name, State.filePath);
+    if (saved && saved.error) { toast("Not saved: " + saved.error, 7000); return null; }
     if (saved) toast("Saved " + saved); else toast("Not saved");
     return saved;
   }
@@ -4311,10 +4312,14 @@ document.addEventListener("keydown", (e) => {
   document.getElementById("searchCase").onchange = () => runSearch();
 }
 
-// Warn before closing with unsaved markups (in a browser; Electron asks in main.cjs)
+// Warn before closing with unsaved markups in a browser. In the desktop app
+// main.cjs asks instead: a beforeunload block there would silently stop the
+// window from closing.
 window.addEventListener("beforeunload", (e) => {
-  if (State.dirty) { e.preventDefault(); e.returnValue = ""; }
+  if (State.dirty && !window.electronAPI) { e.preventDefault(); e.returnValue = ""; }
 });
+// Used by the close dialog's Save button: true once the markups are saved
+window.saveForClose = async () => { await UI.savePdf(); return !State.dirty; };
 
 // =====================================================================
 // Electron integration
