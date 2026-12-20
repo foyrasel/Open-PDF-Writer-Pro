@@ -164,6 +164,11 @@ npm install
 npm start
 ```
 
+### Release on GitHub
+1. Set the new version in `electron-app/package.json` and add `docs/release-notes/v<version>.md`
+2. On the **Actions** tab, open **Build release** and press **Run workflow**
+3. When it finishes, open **Releases**: a draft with the installer and zip is waiting. Check it and press **Publish release**
+
 ### Build your own binaries
 ```bash
 cd electron-app
