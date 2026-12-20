@@ -75,7 +75,7 @@ input[type=number], input[type=text] { padding: 3px 6px; font-size: 12px; border
 .bookmark-item:hover { background: #f9fafb; }
 .bookmark-item .del { margin-left: auto; opacity: 0; color: #dc2626; cursor: pointer; }
 .bookmark-item:hover .del { opacity: 1; }
-.viewer { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; align-items: center; gap: 12px; background: #f3f4f6; position: relative; }
+.viewer { flex: 1; overflow: auto; padding: 16px; display: flex; flex-direction: column; align-items: safe center; gap: 12px; background: #f3f4f6; position: relative; }
 .viewer::-webkit-scrollbar { width: 10px; }
 .viewer::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 5px; }
 .page-container { position: absolute; left: 0; top: 0; background: white; box-shadow: 0 4px 16px rgba(0,0,0,0.1), 0 1px 3px rgba(0,0,0,0.1); }
@@ -342,6 +342,55 @@ body.dark .viewer .page-container { box-shadow: 0 4px 16px rgba(0,0,0,0.5); }
   #printArea img { display: block; width: 100%; height: auto; page-break-after: always; break-after: page; }
   #printArea img:last-child { page-break-after: auto; break-after: auto; }
 }
+
+/* page view layouts */
+#viewerContent { display: flex; flex-direction: column; align-items: safe center; gap: 14px; min-width: min-content; }
+.page-row { display: flex; gap: 14px; justify-content: center; align-items: flex-start; }
+.page-wrap { background: #fff; box-shadow: 0 4px 16px rgba(0,0,0,0.1), 0 1px 3px rgba(0,0,0,0.1); }
+body.dark .page-wrap { background: #e5e7eb; }
+.page-wrap .page-container { box-shadow: none; }
+/* selectable text (pdf.js text layer) */
+.textLayer { position: absolute; text-align: initial; inset: 0; overflow: clip; opacity: 1; line-height: 1; -webkit-text-size-adjust: none; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 2;
+  --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); --scale-round-x: 1px; --scale-round-y: 1px; }
+.textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; }
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.textLayer .markedContent { display: contents; }
+.textLayer span[role="img"] { user-select: none; cursor: default; }
+.textLayer ::selection { background: rgba(0, 92, 230, 0.28); }
+.textLayer br::selection { background: transparent; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+body.tool-textselect .annotation-layer, body.tool-textselect .annotation-layer * { pointer-events: none !important; }
+body:not(.tool-textselect) .textLayer { user-select: none; }
+/* status bar view controls */
+.status-right { display: flex; align-items: center; gap: 14px; }
+.view-controls { display: flex; align-items: center; gap: 2px; }
+.view-controls .vc-btn { background: transparent; border: 1px solid transparent; border-radius: 3px; height: 18px; min-width: 20px; padding: 0 2px; color: #4b5563; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; }
+.view-controls .vc-btn:hover { background: #e5e7eb; }
+.view-controls .vc-btn.on { background: #fde7d6; border-color: #fdba74; color: #c2410c; }
+.view-controls svg { width: 14px; height: 14px; }
+.view-controls .vc-sep { width: 1px; height: 14px; background: #d1d5db; margin: 0 6px; }
+.view-controls input[type=range] { width: 110px; height: 14px; accent-color: #ea580c; margin: 0 2px; }
+.view-controls select { height: 18px; font-size: 11px; padding: 0 2px; border: 1px solid #d1d5db; border-radius: 3px; background: #fff; color: #374151; margin-left: 4px; }
+.statusbar .app-ver { color: #9ca3af; }
+body.dark .view-controls .vc-btn { color: #d1d5db; }
+body.dark .view-controls .vc-btn:hover { background: #374151; }
+body.dark .view-controls .vc-btn.on { background: #431407; border-color: #9a3412; color: #fdba74; }
+body.dark .view-controls select { background: #111827; color: #e5e7eb; border-color: #374151; }
+.rbtn .icon svg { width: 20px; height: 20px; }
+/* contents (outline) */
+.side-head { font-size: 11px; font-weight: 600; color: #6b7280; text-transform: uppercase; letter-spacing: .04em; margin: 10px 4px 6px; }
+.outline { margin-bottom: 8px; }
+.ol-item > summary { list-style: none; display: flex; align-items: flex-start; gap: 4px; padding: 2px 4px; border-radius: 3px; cursor: pointer; font-size: 12px; }
+.ol-item > summary::before { content: "▸"; color: #9ca3af; width: 10px; flex-shrink: 0; }
+.ol-item[open] > summary::before { content: "▾"; }
+.ol-item > summary.leaf::before { content: ""; }
+.ol-item > summary:hover { background: #f3f4f6; }
+.ol-title { flex: 1; }
+.ol-title.b { font-weight: 600; } .ol-title.i { font-style: italic; }
+.ol-kids { margin-left: 12px; }
+body.dark .ol-item > summary:hover { background: #1f2937; }
+/* full screen reading */
+body.reading .topbar, body.reading .ribbon, body.reading .ribbon-tabs, body.reading .sidebar, body.reading .right-panel, body.reading .titlebar, body.reading .app-header { display: none !important; }
 </style>
 </head>
 <body>
@@ -408,7 +457,7 @@ body.dark .viewer .page-container { box-shadow: 0 4px 16px rgba(0,0,0,0.5); }
 <!-- Status bar -->
 <div class="statusbar">
   <span id="status">Ready</span>
-  <span>Open PDF Writer Pro <span id="appVersion"></span> — MIT License</span>
+  <span class="status-right"><span id="viewControls" class="view-controls"></span><span class="app-ver">Open PDF Writer Pro <span id="appVersion"></span></span></span>
 </div>
 
 <input type="file" id="fileInput" accept="application/pdf,.pdf" style="display:none" />

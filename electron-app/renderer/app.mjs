@@ -506,69 +506,406 @@ function snapPoints(pageNumber, excludeId) {
 }
 
 // =====================================================================
-// Page rendering
+// Page view: one page, continuous scrolling, two pages, or two pages
+// continuous. Pages are laid out as empty slots of the right size and
+// drawn when they scroll near the screen.
 // =====================================================================
-let renderSeq = 0, renderTask = null;
+const VIEW_MODES = {
+  single: "Single page", continuous: "Continuous scrolling",
+  two: "Two pages", "two-continuous": "Two pages, continuous",
+};
+State.viewMode = VIEW_MODES[localStorage.getItem("opdf-view")] ? localStorage.getItem("opdf-view") : "continuous";
+const isContinuous = () => State.viewMode === "continuous" || State.viewMode === "two-continuous";
+const isTwoUp = () => State.viewMode === "two" || State.viewMode === "two-continuous";
+const spreadStart = (n) => (n % 2 === 1 ? n : n - 1); // pages side by side: 1-2, 3-4, …
 
-async function renderPage(pageNum = State.currentPage) {
+const slots = new Map();      // pageNum -> page-wrap element in the view
+const drawn = new Map();      // pageNum -> { key, task }
+let viewKey = "";             // what the current slots were built for
+let lazyObserver = null;
+let suppressScrollSync = false;
+
+function pagesInView() {
+  const n = State.pdf.numPages, cur = State.currentPage;
+  if (isContinuous()) return Array.from({ length: n }, (_, i) => i + 1);
+  if (isTwoUp()) { const s = spreadStart(cur); return s + 1 <= n ? [s, s + 1] : [s]; }
+  return [cur];
+}
+
+function slotSize(info) {
+  const z = State.zoom, w = info.w * z, h = info.h * z;
+  return State.viewRotation % 180 ? { w: h, h: w } : { w, h };
+}
+
+async function buildView() {
+  const vc = document.getElementById("viewerContent");
+  const pages = pagesInView();
+  const infos = await Promise.all(pages.map(p => getPageInfo(p)));
+  for (const d of drawn.values()) try { d.task?.cancel(); } catch {}
+  drawn.clear(); slots.clear();
+  lazyObserver?.disconnect();
+  const frag = document.createDocumentFragment();
+  let row = null;
+  pages.forEach((p, i) => {
+    if (!isTwoUp() || !row || spreadStart(p) === p) {
+      row = document.createElement("div");
+      row.className = "page-row";
+      frag.appendChild(row);
+    }
+    const { w, h } = slotSize(infos[i]);
+    const wrap = document.createElement("div");
+    wrap.className = "page-wrap";
+    wrap.dataset.pageNum = p;
+    wrap.style.width = w + "px"; wrap.style.height = h + "px";
+    row.appendChild(wrap);
+    slots.set(p, wrap);
+  });
+  vc.classList.toggle("two-up", isTwoUp());
+  vc.replaceChildren(frag);
+  const viewer = document.getElementById("viewer");
+  lazyObserver = new IntersectionObserver((entries) => {
+    for (const e of entries) {
+      const p = +e.target.dataset.pageNum;
+      if (e.isIntersecting) drawPage(p);
+      else if (Math.abs(p - State.currentPage) > 6) releasePage(p);
+    }
+  }, { root: viewer, rootMargin: "800px 400px" });
+  for (const wrap of slots.values()) lazyObserver.observe(wrap);
+}
+
+function releasePage(p) {
+  const d = drawn.get(p), wrap = slots.get(p);
+  if (!d || !wrap) return;
+  if (State.draft?.pageNum === p || (State.editingId && State.annotations[State.editingId]?.pageNumber === p)) return;
+  try { d.task?.cancel(); } catch {}
+  drawn.delete(p);
+  wrap.replaceChildren();
+}
+
+// Draw one page into its slot (canvas, text layer, markups, search highlights)
+async function drawPage(pageNum) {
+  const wrap = slots.get(pageNum);
+  if (!wrap || !State.pdf) return;
+  const key = viewKey;
+  if (drawn.get(pageNum)?.key === key) return drawn.get(pageNum).done;
+  const entry = { key, task: null };
+  entry.done = (async () => {
+    let page;
+    try { page = await State.pdf.getPage(pageNum); } catch (err) { console.error(err); return; }
+    if (drawn.get(pageNum) !== entry) return;
+    const z = State.zoom;
+    const vp = page.getViewport({ scale: z });
+    const w = vp.width, h = vp.height, rot = State.viewRotation;
+    const container = document.createElement("div");
+    container.className = "page-container";
+    container.dataset.pageNum = pageNum;
+    container.style.width = w + "px"; container.style.height = h + "px";
+    container.style.transformOrigin = "0 0";
+    container.style.transform = rot === 90 ? `translate(${h}px,0) rotate(90deg)` : rot === 180 ? `translate(${w}px,${h}px) rotate(180deg)` : rot === 270 ? `translate(0,${w}px) rotate(270deg)` : "";
+    // Sharp on high-DPI screens, but keep the canvas within memory limits
+    let scale = window.devicePixelRatio || 1;
+    const maxPixels = 32e6;
+    if (w * h * scale * scale > maxPixels) scale = Math.sqrt(maxPixels / (w * h));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(w * scale); canvas.height = Math.floor(h * scale);
+    canvas.style.width = w + "px"; canvas.style.height = h + "px";
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const params = { canvasContext: ctx, viewport: vp };
+    if (scale !== 1) params.transform = [scale, 0, 0, scale, 0, 0];
+    if (State.ocConfig) params.optionalContentConfigPromise = Promise.resolve(State.ocConfig);
+    entry.task = page.render(params);
+    try { await entry.task.promise; }
+    catch (err) { if (err?.name !== "RenderingCancelledException") console.error(err); return; }
+    if (drawn.get(pageNum) !== entry) return;
+    container.appendChild(canvas);
+    const badge = document.createElement("div");
+    badge.className = "page-num-badge"; badge.textContent = "Page " + pageNum;
+    container.appendChild(badge);
+    const textDiv = document.createElement("div");
+    textDiv.className = "textLayer";
+    container.style.setProperty("--total-scale-factor", z);
+    container.appendChild(textDiv);
+    const annLayer = document.createElement("div");
+    annLayer.className = "annotation-layer"; annLayer.dataset.pageNum = pageNum;
+    container.appendChild(annLayer);
+    wrap.replaceChildren(container);
+    renderAnnotationsForPage(pageNum);
+    attachToolHandlers(container, pageNum);
+    renderSearchHighlights(container, pageNum, vp);
+    loadPageLinks(pageNum);
+    try {
+      const tl = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }), container: textDiv, viewport: vp });
+      await tl.render();
+      const end = document.createElement("div"); end.className = "endOfContent"; textDiv.appendChild(end);
+      enableTextDrag(textDiv);
+    } catch (err) { if (err?.name !== "AbortException") console.warn("Text layer", err); }
+  })();
+  drawn.set(pageNum, entry);
+  return entry.done;
+}
+
+// Show pageNum: rebuilds the view when the document, zoom, rotation or
+// layout changed, then scrolls to the page. Keeps the scroll position on
+// a rebuild that shows the same page.
+async function renderPage(pageNum = State.currentPage, { keepScroll = true } = {}) {
   if (!State.pdf) return;
   pageNum = clamp(pageNum | 0, 1, State.pdf.numPages);
+  const viewer = document.getElementById("viewer");
+  const samePage = pageNum === State.currentPage;
+  const anchor = keepScroll && samePage ? scrollAnchor() : null;
   State.currentPage = pageNum;
-  const seq = ++renderSeq;
-  if (renderTask) { try { renderTask.cancel(); } catch {} renderTask = null; }
-  let page;
-  try { page = await State.pdf.getPage(pageNum); } catch (err) { console.error(err); return; }
-  if (seq !== renderSeq) return;
-  const z = State.zoom;
-  const vp = page.getViewport({ scale: z });
-  const w = vp.width, h = vp.height, rot = State.viewRotation;
-  const wrap = document.createElement("div");
-  wrap.className = "page-wrap";
-  wrap.style.width = (rot % 180 ? h : w) + "px";
-  wrap.style.height = (rot % 180 ? w : h) + "px";
-  const container = document.createElement("div");
-  container.className = "page-container";
-  container.dataset.pageNum = pageNum;
-  container.style.width = w + "px"; container.style.height = h + "px";
-  container.style.transformOrigin = "0 0";
-  container.style.transform = rot === 90 ? `translate(${h}px,0) rotate(90deg)` : rot === 180 ? `translate(${w}px,${h}px) rotate(180deg)` : rot === 270 ? `translate(0,${w}px) rotate(270deg)` : "";
-  // Sharp on high-DPI screens, but keep the canvas within memory limits
-  let scale = window.devicePixelRatio || 1;
-  const maxPixels = 32e6;
-  if (w * h * scale * scale > maxPixels) scale = Math.sqrt(maxPixels / (w * h));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.floor(w * scale); canvas.height = Math.floor(h * scale);
-  canvas.style.width = w + "px"; canvas.style.height = h + "px";
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, canvas.width, canvas.height);
-  const params = { canvasContext: ctx, viewport: vp };
-  if (scale !== 1) params.transform = [scale, 0, 0, scale, 0, 0];
-  if (State.ocConfig) params.optionalContentConfigPromise = Promise.resolve(State.ocConfig);
-  renderTask = page.render(params);
-  try { await renderTask.promise; }
-  catch (err) { if (err?.name !== "RenderingCancelledException") console.error(err); return; }
-  finally { if (seq === renderSeq) renderTask = null; }
-  if (seq !== renderSeq) return;
-  container.appendChild(canvas);
-  const badge = document.createElement("div");
-  badge.className = "page-num-badge"; badge.textContent = "Page " + pageNum;
-  container.appendChild(badge);
-  const annLayer = document.createElement("div");
-  annLayer.className = "annotation-layer"; annLayer.dataset.pageNum = pageNum;
-  container.appendChild(annLayer);
-  wrap.appendChild(container);
-  document.getElementById("viewerContent").replaceChildren(wrap);
-  renderAnnotationsForPage(pageNum);
-  attachToolHandlers(container, pageNum);
-  renderSearchHighlights(container, pageNum, vp);
+  const pages = isContinuous() ? "all" : pagesInView().join(",");
+  const key = [State.docVersion, State.zoom, State.viewRotation, State.viewMode, pages, State.pdf.numPages].join("|");
+  suppressScrollSync = true;
+  if (key !== viewKey || !slots.size) {
+    viewKey = key;
+    await buildView();
+  }
+  if (anchor && anchor.page === pageNum) restoreScrollAnchor(anchor);
+  else if (isContinuous()) scrollToPage(pageNum);
+  else viewer.scrollTop = 0;
   updatePageUI();
+  await drawPage(pageNum);
+  requestAnimationFrame(() => { suppressScrollSync = false; });
+  savePosition();
 }
 window.renderPage = renderPage;
+
+// Rebuild the view from scratch (after zoom, rotation or layout changes)
+async function rebuildView() { viewKey = ""; await renderPage(State.currentPage); }
+window.rebuildView = rebuildView;
+
+function scrollToPage(p, offsetY = 0) {
+  const wrap = slots.get(p), viewer = document.getElementById("viewer");
+  if (!wrap || !viewer) return;
+  const vr = viewer.getBoundingClientRect(), r = wrap.getBoundingClientRect();
+  viewer.scrollTop += r.top - vr.top - 12 + offsetY;
+}
+
+// Where in which page the top of the screen is, so it can be restored
+function scrollAnchor() {
+  const viewer = document.getElementById("viewer");
+  const wrap = slots.get(State.currentPage);
+  if (!viewer || !wrap) return null;
+  const vr = viewer.getBoundingClientRect(), r = wrap.getBoundingClientRect();
+  return { page: State.currentPage, fy: (vr.top - r.top) / (r.height || 1), fx: viewer.scrollLeft / Math.max(1, viewer.scrollWidth) };
+}
+function restoreScrollAnchor(a) {
+  const viewer = document.getElementById("viewer");
+  const wrap = slots.get(a.page);
+  if (!viewer || !wrap) return;
+  const vr = viewer.getBoundingClientRect(), r = wrap.getBoundingClientRect();
+  viewer.scrollTop += r.top - vr.top + a.fy * r.height;
+  viewer.scrollLeft = a.fx * viewer.scrollWidth;
+}
+
+// In continuous views the current page follows the scrolling
+function syncCurrentPageFromScroll() {
+  if (suppressScrollSync || !isContinuous() || !slots.size) return;
+  const viewer = document.getElementById("viewer");
+  const vr = viewer.getBoundingClientRect();
+  const probe = vr.top + Math.min(vr.height * 0.35, 240);
+  let best = null, bestDist = Infinity;
+  for (const [p, wrap] of slots) {
+    const r = wrap.getBoundingClientRect();
+    if (r.bottom < vr.top - 2000 || r.top > vr.bottom + 2000) continue;
+    const d = probe < r.top ? r.top - probe : probe > r.bottom ? probe - r.bottom : 0;
+    if (d < bestDist || (d === bestDist && Math.abs(r.left + r.width / 2 - (vr.left + vr.width / 2)) < 50)) { bestDist = d; best = p; }
+    if (d === 0 && !isTwoUp()) break;
+  }
+  if (best && best !== State.currentPage) {
+    State.currentPage = best;
+    updatePageUI();
+    if (State.activeTab === "measure") UI.renderRibbon();
+    savePosition();
+  }
+}
+{
+  let raf = 0;
+  document.getElementById("viewer").addEventListener("scroll", () => {
+    if (raf) return;
+    raf = requestAnimationFrame(() => { raf = 0; syncCurrentPageFromScroll(); });
+  }, { passive: true });
+}
+
+window.setViewMode = async (mode) => {
+  if (!VIEW_MODES[mode]) return;
+  State.viewMode = mode;
+  localStorage.setItem("opdf-view", mode);
+  renderViewControls();
+  if (State.activeTab === "view") UI.renderRibbon();
+  if (State.pdf) { viewKey = ""; await renderPage(State.currentPage, { keepScroll: false }); }
+  setStatus(VIEW_MODES[mode]);
+};
+
+// Remember the page and zoom of each file
+let posTimer = null;
+function savePosition() {
+  if (!State.pdf) return;
+  clearTimeout(posTimer);
+  posTimer = setTimeout(() => {
+    try { localStorage.setItem("opdf-pos:" + fileKey(), JSON.stringify({ page: State.currentPage, zoom: State.zoom })); } catch {}
+  }, 400);
+}
+function savedPosition() {
+  try { return JSON.parse(localStorage.getItem("opdf-pos:" + fileKey()) || "null"); } catch { return null; }
+}
+
+// ---------- links inside the PDF ----------
+const pageLinks = new Map(); // `${docVersion}:${page}` -> [{ x, y, w, h, url, dest }]
+async function loadPageLinks(pageNum) {
+  const key = State.docVersion + ":" + pageNum;
+  if (pageLinks.has(key)) return pageLinks.get(key);
+  const out = [];
+  try {
+    const page = await State.pdf.getPage(pageNum);
+    const vp = page.getViewport({ scale: 1 });
+    for (const a of await page.getAnnotations({ intent: "display" })) {
+      if (a.subtype !== "Link" || !a.rect) continue;
+      const url = a.url || a.unsafeUrl || null;
+      const dest = a.dest || null;
+      if (!url && !dest) continue;
+      const p1 = applyT(vp.transform, a.rect[0], a.rect[1]), p2 = applyT(vp.transform, a.rect[2], a.rect[3]);
+      out.push({ x: Math.min(p1.x, p2.x), y: Math.min(p1.y, p2.y), w: Math.abs(p2.x - p1.x), h: Math.abs(p2.y - p1.y), url, dest });
+    }
+  } catch (err) { console.warn("Links", err); }
+  pageLinks.set(key, out);
+  return out;
+}
+function linkAt(pageNum, x, y) {
+  const links = pageLinks.get(State.docVersion + ":" + pageNum) || [];
+  return links.find(l => x >= l.x && x <= l.x + l.w && y >= l.y && y <= l.y + l.h) || null;
+}
+async function followLink(link) {
+  if (link.dest) {
+    try {
+      const dest = typeof link.dest === "string" ? await State.pdf.getDestination(link.dest) : link.dest;
+      const ref = Array.isArray(dest) ? dest[0] : null;
+      const idx = ref && typeof ref === "object" ? await State.pdf.getPageIndex(ref) : Number.isInteger(ref) ? ref : null;
+      if (idx != null) { await goToPage(idx + 1); return; }
+    } catch (err) { console.warn("Link", err); }
+    toast("That link's target isn't in this document");
+    return;
+  }
+  if (link.url) {
+    let u;
+    try { u = new URL(link.url); } catch { toast("This link isn't a web address"); return; }
+    if (!/^(https?|mailto):$/.test(u.protocol)) { toast("Only web and mail links can be opened"); return; }
+    if (confirm(`Open this link in your browser?\n\n${u.href}`)) window.open(u.href, "_blank");
+  }
+}
+
+// ---------- the PDF's own table of contents ----------
+async function loadOutline() {
+  State.outline = [];
+  try { State.outline = (await State.pdf.getOutline()) || []; } catch (err) { console.warn("Outline", err); }
+}
+window.openOutlineItem = async (path) => {
+  let items = State.outline, item = null;
+  for (const i of String(path).split(".").map(Number)) { item = items?.[i]; items = item?.items; }
+  if (!item) return;
+  if (item.url) return followLink({ url: item.url });
+  if (item.dest) return followLink({ dest: item.dest });
+};
+
+// ---------- status bar view controls ----------
+const ZOOM_PRESETS = [0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
+const zoomToSlider = (z) => Math.round(Math.log(z / 0.25) / Math.log(6 / 0.25) * 1000);
+const sliderToZoom = (v) => 0.25 * Math.pow(6 / 0.25, v / 1000);
+const VIEW_ICONS = {
+  single: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="4" y="2" width="8" height="12" rx="1" fill="none" stroke="currentColor"/><path d="M6 5h4M6 7h4M6 9h4" stroke="currentColor"/></svg>',
+  continuous: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="4" y="1" width="8" height="6" rx="1" fill="none" stroke="currentColor"/><rect x="4" y="9" width="8" height="6" rx="1" fill="none" stroke="currentColor"/></svg>',
+  two: '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="3" width="6" height="10" rx="1" fill="none" stroke="currentColor"/><rect x="8.5" y="3" width="6" height="10" rx="1" fill="none" stroke="currentColor"/></svg>',
+  "two-continuous": '<svg viewBox="0 0 16 16" width="16" height="16"><rect x="1.5" y="1" width="6" height="6" rx="1" fill="none" stroke="currentColor"/><rect x="8.5" y="1" width="6" height="6" rx="1" fill="none" stroke="currentColor"/><rect x="1.5" y="9" width="6" height="6" rx="1" fill="none" stroke="currentColor"/><rect x="8.5" y="9" width="6" height="6" rx="1" fill="none" stroke="currentColor"/></svg>',
+};
+function renderViewControls() {
+  const box = document.getElementById("viewControls");
+  if (!box) return;
+  const z = State.zoom;
+  box.innerHTML = Object.keys(VIEW_MODES).map(m => `<button class="vc-btn${State.viewMode === m ? " on" : ""}" title="${VIEW_MODES[m]}" aria-label="${VIEW_MODES[m]}" onclick="setViewMode('${m}')">${VIEW_ICONS[m]}</button>`).join("")
+    + `<span class="vc-sep"></span><button class="vc-btn" title="Zoom out (Ctrl −)" onclick="zoomOut()">−</button>`
+    + `<input type="range" id="zoomSlider" min="0" max="1000" value="${zoomToSlider(z)}" title="Zoom" />`
+    + `<button class="vc-btn" title="Zoom in (Ctrl +)" onclick="zoomIn()">+</button>`
+    + `<select id="zoomSelect" title="Zoom">${ZOOM_PRESETS.includes(z) ? "" : `<option value="${z}" selected>${Math.round(z * 100)}%</option>`}${ZOOM_PRESETS.map(p => `<option value="${p}" ${p === z ? "selected" : ""}>${Math.round(p * 100)}%</option>`).join("")}<option value="width">Fit width</option><option value="page">Fit page</option></select>`
+    + `<button class="vc-btn" title="Full screen (F11)" aria-label="Full screen" onclick="toggleFullScreen()"><svg viewBox="0 0 16 16" width="16" height="16"><path d="M2 6V2h4M10 2h4v4M14 10v4h-4M6 14H2v-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button>`;
+  const slider = document.getElementById("zoomSlider");
+  slider.oninput = () => { document.getElementById("zoomSelect").options[0].text = Math.round(sliderToZoom(+slider.value) * 100) + "%"; };
+  slider.onchange = () => setZoom(sliderToZoom(+slider.value));
+  document.getElementById("zoomSelect").onchange = (e) => {
+    const v = e.target.value;
+    if (v === "width") window.fitWidth(); else if (v === "page") window.fitPage(); else setZoom(+v);
+  };
+}
+window.renderViewControls = renderViewControls;
+
+// Text selection. The browser's own drag selection jumps to the end of the page
+// when the mouse starts or passes over empty space between lines, so the drag is
+// done here: each end of the selection snaps to the nearest character.
+function caretNear(tl, x, y) {
+  const hit = document.caretRangeFromPoint?.(x, y);
+  if (hit && hit.startContainer.nodeType === Node.TEXT_NODE && tl.contains(hit.startContainer)) {
+    const r = hit.startContainer.parentElement.getBoundingClientRect();
+    if (y >= r.top - 1 && y <= r.bottom + 1 && x >= r.left - 1 && x <= r.right + 1) return { node: hit.startContainer, offset: hit.startOffset };
+  }
+  let best = null, bestScore = Infinity;
+  for (const span of tl.querySelectorAll("span")) {
+    const t = span.firstChild;
+    if (!t || t.nodeType !== Node.TEXT_NODE || !t.length) continue;
+    const r = span.getBoundingClientRect();
+    if (!r.width || !r.height) continue;
+    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    const score = dy * 4 + dx; // prefer the same line
+    if (score < bestScore) { bestScore = score; best = { t, r }; }
+  }
+  if (!best) return null;
+  const { t, r } = best;
+  if (x <= r.left) return { node: t, offset: 0 };
+  if (x >= r.right) return { node: t, offset: t.length };
+  const inLine = document.caretRangeFromPoint?.(x, (r.top + r.bottom) / 2);
+  if (inLine && inLine.startContainer === t) return { node: t, offset: inLine.startOffset };
+  return { node: t, offset: Math.round(t.length * (x - r.left) / r.width) };
+}
+function enableTextDrag(tl) {
+  tl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.detail >= 2) return; // a double or triple click selects a word or line as usual
+    const start = caretNear(tl, e.clientX, e.clientY);
+    if (!start) return;
+    e.preventDefault();
+    const sel = document.getSelection();
+    if (e.shiftKey && sel.rangeCount && tl.contains(sel.anchorNode)) sel.extend(start.node, start.offset);
+    else sel.setBaseAndExtent(start.node, start.offset, start.node, start.offset);
+    tl.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const f = caretNear(tl, ev.clientX, ev.clientY);
+      if (f) sel.extend(f.node, f.offset);
+    };
+    const up = () => { tl.removeEventListener("pointermove", move); tl.removeEventListener("pointerup", up); tl.removeEventListener("pointercancel", up); };
+    tl.addEventListener("pointermove", move);
+    tl.addEventListener("pointerup", up);
+    tl.addEventListener("pointercancel", up);
+  });
+}
+
+// Full screen: hides the ribbon and panels for reading
+window.toggleFullScreen = async () => {
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else await document.documentElement.requestFullscreen();
+  } catch (err) { console.warn(err); document.body.classList.toggle("reading"); }
+};
+document.addEventListener("fullscreenchange", () => {
+  document.body.classList.toggle("reading", !!document.fullscreenElement);
+  if (State.pdf) setTimeout(() => rebuildView(), 60);
+});
 
 function updatePageUI() {
   const pi = document.getElementById("pageInput"); if (pi) pi.value = State.currentPage;
   const pc = document.getElementById("pageCount"); if (pc) pc.textContent = "/ " + (State.pdf ? State.pdf.numPages : 0);
   const zl = document.getElementById("zoomLabel"); if (zl) zl.textContent = Math.round(State.zoom * 100) + "%";
+  const zs = document.getElementById("zoomSlider");
+  if (!zs || zs.dataset.zoom !== String(State.zoom)) { renderViewControls(); const s2 = document.getElementById("zoomSlider"); if (s2) s2.dataset.zoom = String(State.zoom); }
   document.querySelectorAll(".thumb").forEach(t => t.classList.toggle("active", Number(t.dataset.page) === State.currentPage));
   const sc = document.getElementById("scaleLabel"); if (sc) sc.textContent = scaleText(State.currentPage);
   const active = document.querySelector(".thumb.active"); if (active && State.sidebarTab === "thumbs") active.scrollIntoView({ block: "nearest" });
@@ -681,7 +1018,7 @@ function renderAnnotationsForPage(pageNum = State.currentPage) {
   }
 }
 window.renderAnnotationsForPage = renderAnnotationsForPage;
-function refreshAnnotations() { renderAnnotationsForPage(State.currentPage); }
+function refreshAnnotations() { document.querySelectorAll(".annotation-layer").forEach(l => renderAnnotationsForPage(+l.dataset.pageNum)); }
 window.refreshAnnotations = refreshAnnotations;
 
 function handleCursor(id) {
@@ -835,6 +1172,8 @@ function setActiveTool(tool) {
   const v = document.getElementById("viewer");
   if (v) v.style.cursor = tool === "hand" ? "grab" : "";
   document.querySelectorAll(".annotation-layer").forEach(l => l.style.cursor = cursorFor(tool));
+  document.body.classList.toggle("tool-textselect", tool === "textselect");
+  if (tool !== "textselect") window.getSelection()?.removeAllRanges();
   setStatus(TOOL_HINTS[tool] || (State.pdf ? "Ready" : "Open a PDF to start"));
 }
 window.setActiveTool = setActiveTool;
@@ -843,13 +1182,14 @@ function cursorFor(tool) {
   if (tool === "hand") return "grab";
   if (tool === "select") return "default";
   if (tool === "eraser") return "not-allowed";
-  if (tool === "text") return "text";
+  if (tool === "text" || tool === "textselect") return "text";
   return "crosshair";
 }
 
 const TOOL_HINTS = {
   select: "Click a markup to select it. Drag to move, use the square handles to resize, double-click text to edit.",
   hand: "Drag to scroll the page.",
+  textselect: "Drag over text to select it, then press Ctrl+C to copy. Links can't be clicked with this tool.",
   eraser: "Click a markup to delete it.",
   copytext: "Drag over text to copy it. Works on scans after OCR.",
   highlight: "Drag over text to highlight it.", underline: "Drag over text to underline it.", strike: "Drag over text to strike it through.",
@@ -858,12 +1198,12 @@ const TOOL_HINTS = {
   freehand: "Drag to draw.", rect: "Drag to draw a rectangle.", ellipse: "Drag to draw an ellipse.", cloud: "Drag to draw a cloud.",
   cloud_review: "Drag a cloud around the issue, then type the comment.",
   line: "Drag to draw a line. Hold Shift to lock to 15° steps.", arrow: "Drag to draw an arrow. Hold Shift to lock to 15° steps.",
-  polyline: "Click to add points. Double-click or press Enter to finish, Backspace removes the last point.",
-  polygon: "Click to add corners. Double-click or press Enter to finish.",
-  cloudpoly: "Click to add corners of the cloud. Double-click or press Enter to finish.",
+  polyline: "Click to add points. Right-click, double-click or press Enter to finish, Backspace removes the last point.",
+  polygon: "Click to add corners. Right-click, double-click or press Enter to finish.",
+  cloudpoly: "Click to add corners of the cloud. Right-click, double-click or press Enter to finish.",
   dimension: "Click two points to measure a length. Points snap to markup ends; Shift locks the angle.",
-  perimeter: "Click points along the path. Double-click or press Enter to finish.",
-  area: "Click the corners of the area. Double-click or press Enter to finish.",
+  perimeter: "Click points along the path. Right-click, double-click or press Enter to finish.",
+  area: "Click the corners of the area. Right-click, double-click or press Enter to finish.",
   angle: "Click three points: start, corner, end.",
   mcircle: "Click the centre, then a point on the circle.",
   calibrate: "Click both ends of a line whose real length you know.",
@@ -1006,6 +1346,9 @@ function attachToolHandlers(container, pageNum) {
   layer.style.cursor = cursorFor(State.activeTool);
   let drag = null;
 
+  layer.addEventListener("contextmenu", (e) => {
+    if (State.draft || MULTI_CLICK_TOOLS.has(State.activeTool)) e.preventDefault();
+  });
   layer.addEventListener("pointerdown", (e) => {
     if (e.button === 1 || (e.button === 0 && State.activeTool === "hand")) {
       const v = document.getElementById("viewer");
@@ -1013,9 +1356,20 @@ function attachToolHandlers(container, pageNum) {
       layer.setPointerCapture(e.pointerId); layer.style.cursor = "grabbing";
       e.preventDefault(); return;
     }
+    if (e.button === 2) { // right click finishes a polyline, polygon, cloud polygon, area or perimeter
+      if (State.draft && State.draft.pageNum === pageNum && MULTI_CLICK_TOOLS.has(State.draft.tool)) {
+        e.preventDefault(); finishDraft();
+      }
+      return;
+    }
     if (e.button !== 0) return;
     if (e.target.closest(".text-editor")) return;
     if (State.editingId) { stopEditing(); }
+    if (pageNum !== State.currentPage) { // working on another page of a multi-page view
+      State.currentPage = pageNum; updatePageUI(); savePosition();
+      if (State.activeTab === "measure") UI.renderRibbon();
+    }
+    if (State.draft && State.draft.pageNum !== pageNum) cancelDraft();
     const tool = State.activeTool;
     const raw = eventPoint(e, container);
     const annEl = e.target.closest("[data-ann-id]");
@@ -1035,6 +1389,8 @@ function attachToolHandlers(container, pageNum) {
         if (canMove(a)) drag = { mode: "move", id: annId, orig: JSON.parse(JSON.stringify(a)), moved: false, start: raw };
       } else {
         if (selId) selectAnnotation(null);
+        const link = linkAt(pageNum, raw.x, raw.y);
+        if (link) followLink(link);
         return;
       }
       layer.setPointerCapture(e.pointerId);
@@ -1092,6 +1448,10 @@ function attachToolHandlers(container, pageNum) {
 
   layer.addEventListener("pointermove", (e) => {
     const raw = eventPoint(e, container);
+    if (!drag && State.activeTool === "select") {
+      const overLink = !e.target.closest("[data-ann-id],[data-handle]") && linkAt(pageNum, raw.x, raw.y);
+      layer.style.cursor = overLink ? "pointer" : cursorFor("select");
+    }
     const d = State.draft;
     if (!drag && d && d.pageNum === pageNum) {
       const p = snapPoint(raw, pageNum, d.points[d.points.length - 1], e);
@@ -1720,23 +2080,29 @@ async function loadPdfBytes(bytes, fileName, filePath) {
     pdf, pdfBytes: bytes, fileName: fileName || "document.pdf", filePath: filePath || null,
     docVersion: State.docVersion + 1, dirty: false, currentPage: 1, viewRotation: 0,
     annotations: {}, comments: {}, selectedAnnotationId: null, editingId: null, draft: null,
-    nextIssueNumber: 1, textCache: {}, search: null, ocConfig: null, layers: [],
+    nextIssueNumber: 1, textCache: {}, search: null, ocConfig: null, layers: [], outline: [],
   });
   State.encrypted = !!password;
   if (!State.encrypted) {
     try { State.encrypted = (await window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })).isEncrypted; } catch { State.encrypted = false; }
   }
   history.undo = []; history.redo = [];
+  closeSearch(); // the old file's matches don't apply to the new one
   thumbCache.clear();
   State.pageScales = JSON.parse(localStorage.getItem("opdf-scales:" + fileKey()) || "{}");
   State.bookmarks = JSON.parse(localStorage.getItem("opdf-bookmarks:" + fileKey()) || "[]");
   searchSeq++; updateSearchCount();
   await loadLayers();
+  await loadOutline();
   updateTitle();
   pushRecent(State.fileName, State.filePath);
-  State.zoom = await fitWidthZoom(1);
+  viewKey = ""; slots.clear(); drawn.clear(); pageLinks.clear();
+  // reopen where you left off
+  const pos = savedPosition();
+  const startPage = pos?.page >= 1 && pos.page <= pdf.numPages ? pos.page : 1;
+  State.zoom = pos?.zoom ? clamp(pos.zoom, 0.25, 6) : await fitWidthZoom(1);
   UI.renderRibbon(); UI.renderSidebar(); UI.closeRightPanel();
-  await renderPage(1);
+  await renderPage(startPage, { keepScroll: false });
   setStatus(`Opened ${State.fileName}, ${pdf.numPages} page${pdf.numPages > 1 ? "s" : ""}` + (State.encrypted ? ". This file is password protected: you can mark it up, but saving needs an unlocked copy." : ""));
   if (!State.encrypted) suggestOcrIfScanned();
   return true;
@@ -1744,6 +2110,21 @@ async function loadPdfBytes(bytes, fileName, filePath) {
 window.loadPdfBytes = loadPdfBytes;
 // kept for older callers and the test harness
 window.loadPdfFromBase64 = (b64, name, path) => loadPdfBytes(Uint8Array.from(atob(b64), c => c.charCodeAt(0)), name, path);
+
+// A small text question in a dialog (Electron has no window.prompt)
+function askText(title, label, value = "") {
+  return new Promise((resolve) => {
+    showModal(`<h3>${escHtml(title)}</h3>${label ? `<p>${escHtml(label)}</p>` : ""}<input type="text" id="askTextInput" autocomplete="off" /><div class="actions"><button id="askCancel">Cancel</button><button class="primary" id="askOk">OK</button></div>`, { onClose: () => resolve(null) });
+    const inp = document.getElementById("askTextInput");
+    inp.value = value;
+    const ok = () => { const v = inp.value; closeModal(true); resolve(v); };
+    document.getElementById("askOk").onclick = ok;
+    document.getElementById("askCancel").onclick = () => closeModal();
+    inp.onkeydown = (e) => { if (e.key === "Enter") ok(); };
+    setTimeout(() => { inp.focus(); inp.select(); }, 30);
+  });
+}
+window.askText = askText;
 
 function askPassword(fileName, wrong) {
   return new Promise((resolve) => {
@@ -1767,18 +2148,27 @@ async function loadLayers() {
   } catch (err) { console.warn("Layers", err); }
 }
 
+// Size at 100% of what fills the screen: one page, or the two-page spread holding it
+async function spreadSize(pageNum) {
+  const nums = isTwoUp() ? [spreadStart(pageNum), spreadStart(pageNum) + 1].filter(n => n <= State.pdf.numPages) : [pageNum];
+  let w = 0, h = 0;
+  for (const n of nums) {
+    const info = await getPageInfo(n);
+    const pw = State.viewRotation % 180 ? info.h : info.w, ph = State.viewRotation % 180 ? info.w : info.h;
+    w += pw; h = Math.max(h, ph);
+  }
+  return { w: w + 14 * (nums.length - 1), h };
+}
 async function fitWidthZoom(pageNum = State.currentPage) {
   const v = document.getElementById("viewer");
   if (!State.pdf || !v) return 1;
-  const info = await getPageInfo(pageNum);
-  const w = State.viewRotation % 180 ? info.h : info.w;
+  const { w } = await spreadSize(pageNum);
   return clamp(Math.floor(((v.clientWidth - 48) / w) * 100) / 100, 0.25, 4);
 }
 async function fitPageZoom(pageNum = State.currentPage) {
   const v = document.getElementById("viewer");
   if (!State.pdf || !v) return 1;
-  const info = await getPageInfo(pageNum);
-  const w = State.viewRotation % 180 ? info.h : info.w, h = State.viewRotation % 180 ? info.w : info.h;
+  const { w, h } = await spreadSize(pageNum);
   return clamp(Math.floor(Math.min((v.clientWidth - 48) / w, (v.clientHeight - 40) / h) * 100) / 100, 0.25, 4);
 }
 
@@ -1791,6 +2181,7 @@ async function replaceBytes(bytes) {
   State.textCache = {}; State.search = null; searchSeq++; updateSearchCount();
   thumbCache.clear();
   await loadLayers();
+  await loadOutline();
   State.currentPage = clamp(State.currentPage, 1, pdf.numPages);
 }
 
@@ -2352,16 +2743,22 @@ async function gotoMatch(delta) {
   const N = S.matches.length;
   S.current = ((S.current + delta) % N + N) % N;
   const m = S.matches[S.current];
-  if (m.page !== State.currentPage) { await renderPage(m.page); UI.renderSidebarIfList(); }
-  else {
-    const container = document.querySelector(".page-container");
-    if (container) renderSearchHighlights(container, m.page, (await State.pdf.getPage(m.page)).getViewport({ scale: State.zoom }));
-  }
+  if (m.page !== State.currentPage || !slots.has(m.page)) { await goToPage(m.page); UI.renderSidebarIfList(); }
+  await drawPage(m.page);
+  await refreshSearchHighlights();
   const el = document.querySelector(".search-hl.current");
   if (el) el.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
   updateSearchCount();
 }
 window.gotoMatch = gotoMatch;
+
+// Redraw the search highlights on every drawn page
+async function refreshSearchHighlights() {
+  for (const container of document.querySelectorAll(".page-container")) {
+    const p = +container.dataset.pageNum;
+    renderSearchHighlights(container, p, (await State.pdf.getPage(p)).getViewport({ scale: State.zoom }));
+  }
+}
 
 // Highlights are placed in the (unrotated) page container, so they follow view rotation
 function renderSearchHighlights(container, pageNum, viewport) {
@@ -2635,27 +3032,37 @@ function exportMarkupsCsv() {
 }
 window.exportMarkupsCsv = exportMarkupsCsv;
 
+function renderOutline(items, path = "", depth = 0) {
+  let html = "";
+  items.forEach((it, i) => {
+    const p = path ? path + "." + i : String(i);
+    const kids = it.items?.length ? `<div class="ol-kids">${renderOutline(it.items, p, depth + 1)}</div>` : "";
+    html += `<details class="ol-item" ${depth < 1 ? "open" : ""}><summary class="${kids ? "" : "leaf"}"><span class="ol-title${it.bold ? " b" : ""}${it.italic ? " i" : ""}" onclick="event.preventDefault();openOutlineItem('${p}')">${escHtml(it.title || "Untitled")}</span></summary>${kids}</details>`;
+  });
+  return html;
+}
 function renderBookmarks() {
-  let html = `<button class="side-btn" onclick="addBookmark()">+ Bookmark page ${State.currentPage}</button>`;
-  if (!State.pdf) return '<p class="side-empty">Open a PDF to add bookmarks.</p>';
+  if (!State.pdf) return '<p class="side-empty">Open a PDF to see its contents and add bookmarks.</p>';
+  let html = State.outline?.length ? `<div class="side-head">Contents</div><div class="outline">${renderOutline(State.outline)}</div><div class="side-head">Your bookmarks</div>` : "";
+  html += `<button class="side-btn" onclick="addBookmark()">+ Bookmark page ${State.currentPage}</button>`;
   if (!State.bookmarks.length) return html + '<p class="side-empty">No bookmarks yet. Bookmarks are kept on this computer for this file.</p>';
   for (const b of State.bookmarks) {
     html += `<div class="bookmark-item" onclick="goToPage(${b.page})"><span>🔖</span><span class="bm-label" ondblclick="event.stopPropagation();renameBookmark('${b.id}')" title="Double-click to rename">${escHtml(b.label)}</span><span class="bm-page">p.${b.page}</span><span class="del" onclick="event.stopPropagation();removeBookmark('${b.id}')" title="Remove">×</span></div>`;
   }
   return html;
 }
-function addBookmark() {
+async function addBookmark() {
   if (!State.pdf) return;
-  const label = prompt("Bookmark name", "Page " + State.currentPage);
+  const label = await askText("Add a bookmark", "Name", "Page " + State.currentPage);
   if (label == null) return;
   State.bookmarks.push({ id: makeId(), label: label.trim() || "Page " + State.currentPage, page: State.currentPage });
   State.bookmarks.sort((a, b) => a.page - b.page);
   saveBookmarks(); UI.renderSidebar();
 }
 window.addBookmark = addBookmark;
-function renameBookmark(id) {
+async function renameBookmark(id) {
   const b = State.bookmarks.find(x => x.id === id); if (!b) return;
-  const label = prompt("Bookmark name", b.label);
+  const label = await askText("Rename bookmark", "Name", b.label);
   if (label == null) return;
   b.label = label.trim() || b.label; saveBookmarks(); UI.renderSidebar();
 }
@@ -2782,7 +3189,7 @@ function stampPicker() {
 function RIBBON_HOME() {
   return group("File", ico("📂", "Open", "UI.openPdf()", "Open (Ctrl O)") + ico("💾", "Save", "UI.savePdf()", "Save a copy with markups (Ctrl S)") + ico("🕘", "Recent", "showRecentModal()") + ico("🔍", "Find", "openSearch()", "Find (Ctrl F)"))
     + group("Edit", ico("↶", "Undo", "undo()", "Undo (Ctrl Z)") + ico("↷", "Redo", "redo()", "Redo (Ctrl Y)"))
-    + group("Tools", toolBtn("select", "🖱", "Select", "Select (V)") + toolBtn("hand", "✋", "Hand", "Pan (H, or hold the middle button)") + toolBtn("dimension", "📏", "Measure", "Measure a length (M)") + toolBtn("cloud_review", "☁", "Review Cloud", "Review cloud with an issue number (D)"))
+    + group("Tools", toolBtn("select", "🖱", "Select", "Select (V)") + toolBtn("hand", "✋", "Hand", "Pan (H, or hold the middle button)") + toolBtn("textselect", "𝙸", "Select Text", "Select text with the mouse and copy it (I)") + toolBtn("dimension", "📏", "Measure", "Measure a length (M)") + toolBtn("cloud_review", "☁", "Review Cloud", "Review cloud with an issue number (D)"))
     + viewControls() + styleControls({ dash: true });
 }
 function RIBBON_ANNOTATE() {
@@ -2795,7 +3202,7 @@ function RIBBON_ANNOTATE() {
 function RIBBON_DRAW() {
   return group("Tools", toolBtn("select", "🖱", "Select") + toolBtn("eraser", "⌫", "Eraser", "Click a markup to delete it (E)"))
     + group("Shapes", toolBtn("freehand", "✏️", "Pen", "Pen (P)") + toolBtn("line", "╱", "Line", "Line (L)") + toolBtn("arrow", "→", "Arrow", "Arrow (A)") + toolBtn("rect", "▭", "Rectangle", "Rectangle (R)") + toolBtn("ellipse", "◯", "Ellipse", "Ellipse (O)"))
-    + group("Multi-point", toolBtn("polyline", "⌇", "Polyline", "Click points, double-click to finish") + toolBtn("polygon", "⬠", "Polygon") + toolBtn("cloud", "☁", "Cloud") + toolBtn("cloudpoly", "☁⬠", "Cloud Polygon", "Cloud around any outline"))
+    + group("Multi-point", toolBtn("polyline", "⌇", "Polyline", "Click points, right-click or double-click to finish") + toolBtn("polygon", "⬠", "Polygon") + toolBtn("cloud", "☁", "Cloud") + toolBtn("cloudpoly", "☁⬠", "Cloud Polygon", "Cloud around any outline"))
     + styleControls({ font: false, dash: true });
 }
 function scaleOptions() {
@@ -2845,7 +3252,8 @@ function RIBBON_TOOLS() {
 }
 function RIBBON_VIEW() {
   return group("Theme & Help", ico(State.darkMode ? "☀" : "🌙", State.darkMode ? "Light Mode" : "Dark Mode", "toggleDarkMode()") + ico("⌨", "Shortcuts", "showShortcutsModal()") + ico("🔍", "Find", "openSearch()"))
-    + group("Zoom", ico("+", "Zoom In", "zoomIn()") + ico("−", "Zoom Out", "zoomOut()") + ico("1:1", "100%", "setZoom(1)") + ico("↔", "Fit Width", "fitWidth()") + ico("⛶", "Fit Page", "fitPage()"))
+    + group("Page Display", Object.keys(VIEW_MODES).map(m => `<button class="rbtn${State.viewMode === m ? " active" : ""}" onclick="setViewMode('${m}')" title="${VIEW_MODES[m]}"><span class="icon">${VIEW_ICONS[m]}</span><span class="text">${{ single: "Single", continuous: "Scrolling", two: "Two Pages", "two-continuous": "Two Scrolling" }[m]}</span></button>`).join("") + ico("⛶", "Full Screen", "toggleFullScreen()", "Full screen for reading (F11)"))
+    + group("Zoom", ico("+", "Zoom In", "zoomIn()") + ico("−", "Zoom Out", "zoomOut()") + ico("1:1", "100%", "setZoom(1)") + ico("↔", "Fit Width", "fitWidth()") + ico("▣", "Fit Page", "fitPage()"))
     + group("Rotation", ico("⟳", "Rotate View", "rotateView()", "Turn the view only; the file isn't changed") + ico("↑", "Reset", "rotateView(0)"))
     + group("Panels", ico("📑", "Pages", "UI.switchSidebar('thumbs')") + ico("✎", "Markups", "UI.switchSidebar('markups')") + ico("💬", "Comments", "UI.switchSidebar('comments')") + ico("🔖", "Bookmarks", "UI.switchSidebar('bookmarks')") + ico("🗂", "Layers", "UI.switchSidebar('layers')"));
 }
@@ -2883,10 +3291,10 @@ function attachRibbonHandlers() {
   on("stampSelect", "onchange", e => { State.stampKey = e.target.value; setActiveTool("stamp_" + State.stampKey); });
   on("symSize", "oninput", e => { State.toolSymbolSize = Number(e.target.value); document.getElementById("symSizeVal").textContent = e.target.value; styleSelected("size", a => { if (a.kind === "symbol" || a.kind === "udl") a.size = a.kind === "udl" ? State.toolSymbolSize * 0.8 : State.toolSymbolSize; }); });
   on("unitSelect", "onchange", e => { State.measureUnit = e.target.value; localStorage.setItem("opdf-unit", State.measureUnit); refreshAnnotations(); UI.renderSidebarIfList(); UI.refreshProperties(); });
-  on("scaleSelect", "onchange", e => {
+  on("scaleSelect", "onchange", async e => {
     let v = e.target.value;
     if (v === "custom") {
-      const s = prompt("Scale of this page, for example 1:100 or 1:62.5", State.pageScales[State.currentPage] ? "1:" + State.pageScales[State.currentPage] : "1:100");
+      const s = await askText("Custom scale", "Scale of this page, for example 1:100 or 1:62.5", State.pageScales[State.currentPage] ? "1:" + State.pageScales[State.currentPage] : "1:100");
       v = s == null ? null : G.parseScale(s);
       if (s != null && !v) toast("Type the scale as 1:n, for example 1:100");
       if (!v) { UI.renderRibbon(); return; }
@@ -3117,7 +3525,8 @@ const UI = {
   },
   jumpTo: async function (id) {
     const a = State.annotations[id]; if (!a) return;
-    if (a.pageNumber !== State.currentPage) await renderPage(a.pageNumber);
+    if (a.pageNumber !== State.currentPage || !slots.has(a.pageNumber)) await goToPage(a.pageNumber);
+    await drawPage(a.pageNumber);
     selectAnnotation(id);
     document.querySelector(`.annotation-layer g[data-ann-id="${id}"]`)?.scrollIntoView({ block: "center", inline: "center", behavior: "smooth" });
   },
@@ -3188,29 +3597,51 @@ async function setZoom(z, anchor) {
   const v = document.getElementById("viewer");
   const old = State.zoom;
   z = clamp(Math.round(z * 100) / 100, 0.25, 6);
-  if (z === old) return;
-  // keep the point under the cursor (or the centre) in place
+  if (z === old) { renderViewControls(); return; }
+  // keep the point under the cursor (or the centre of the screen) in place
+  const vr = v.getBoundingClientRect();
   const ax = anchor ? anchor.x : v.clientWidth / 2, ay = anchor ? anchor.y : v.clientHeight / 2;
-  const fx = (v.scrollLeft + ax) / old, fy = (v.scrollTop + ay) / old;
+  let target = null;
+  for (const [p, wrap] of slots) {
+    const r = wrap.getBoundingClientRect();
+    if (vr.top + ay >= r.top - 8 && vr.top + ay <= r.bottom + 8 && (!isTwoUp() || (vr.left + ax >= r.left - 8 && vr.left + ax <= r.right + 8))) {
+      target = { p, fx: (vr.left + ax - r.left) / r.width, fy: (vr.top + ay - r.top) / r.height }; break;
+    }
+  }
   State.zoom = z;
-  await renderPage(State.currentPage);
-  v.scrollLeft = fx * z - ax; v.scrollTop = fy * z - ay;
+  if (target) State.currentPage = target.p;
+  viewKey = "";
+  await renderPage(State.currentPage, { keepScroll: false });
+  const wrap = target && slots.get(target.p);
+  if (wrap) {
+    const r = wrap.getBoundingClientRect();
+    v.scrollTop += r.top + target.fy * r.height - (vr.top + ay);
+    v.scrollLeft += r.left + target.fx * r.width - (vr.left + ax);
+  }
+  renderViewControls();
 }
 window.setZoom = setZoom;
 window.zoomIn = () => setZoom(State.zoom * 1.2);
 window.zoomOut = () => setZoom(State.zoom / 1.2);
 window.fitWidth = async () => { if (State.pdf) await setZoom(await fitWidthZoom()); };
 window.fitPage = async () => { if (State.pdf) await setZoom(await fitPageZoom()); };
-window.prevPage = () => { if (State.pdf && State.currentPage > 1) goToPage(State.currentPage - 1); };
-window.nextPage = () => { if (State.pdf && State.currentPage < State.pdf.numPages) goToPage(State.currentPage + 1); };
+window.prevPage = () => {
+  if (!State.pdf) return;
+  const n = isTwoUp() ? spreadStart(State.currentPage) - 2 : State.currentPage - 1;
+  if (n >= 1) goToPage(n); else if (State.currentPage > 1) goToPage(1);
+};
+window.nextPage = () => {
+  if (!State.pdf) return;
+  const n = isTwoUp() ? spreadStart(State.currentPage) + 2 : State.currentPage + 1;
+  if (n <= State.pdf.numPages) goToPage(n);
+};
 async function goToPage(n) {
   n = parseInt(n, 10);
   if (!State.pdf || !(n >= 1 && n <= State.pdf.numPages)) { updatePageUI(); return; }
   if (State.draft) cancelDraft();
   if (State.editingId) stopEditing();
   if (n !== State.currentPage && State.selectedAnnotationId && State.annotations[State.selectedAnnotationId]?.pageNumber !== n) selectAnnotation(null);
-  await renderPage(n);
-  document.getElementById("viewer").scrollTop = 0;
+  await renderPage(n, { keepScroll: false });
   if (State.activeTab === "measure") UI.renderRibbon();
   if (State.sidebarTab === "bookmarks") UI.renderSidebar();
 }
@@ -3263,9 +3694,12 @@ function showShortcutsModal() {
     ${row("Ctrl + / Ctrl − / Ctrl wheel", "Zoom")}
     ${row("Ctrl D", "Duplicate the selected markup")}
     ${row("← / → (or PgUp / PgDn)", "Previous / next page")}
+    ${row("Space / Shift Space", "Scroll down / up")}
+    ${row("I", "Select and copy text")}
+    ${row("F11", "Full screen")}
     ${row("Arrow keys with a markup selected", "Nudge it (Shift for 10×)")}
     ${row("Delete", "Delete the selected markup")}
-    ${row("Enter / double-click", "Finish a polyline, area or perimeter")}
+    ${row("Right-click / Enter / double-click", "Finish a polyline, polygon, cloud polygon, area or perimeter")}
     ${row("Backspace while drawing", "Remove the last point")}
     ${row("Shift while drawing", "Lock to 15° steps")}
     ${row("Alt while measuring", "Turn off snapping")}
@@ -3301,8 +3735,8 @@ document.body.addEventListener("drop", async (e) => {
 // =====================================================================
 // Keyboard
 // =====================================================================
-const TOOL_KEYS = { v: "select", h: "hand", u: "highlight", w: "underline", s: "strike", n: "sticky", t: "text", p: "freehand", r: "rect", o: "ellipse", l: "line", a: "arrow", c: "cloud", d: "cloud_review", e: "eraser", m: "dimension", k: "callout" };
-const TOOL_TAB = { select: "home", hand: "home", highlight: "annotate", underline: "annotate", strike: "annotate", sticky: "annotate", text: "annotate", callout: "annotate", cloud_review: "annotate", cloud: "draw", freehand: "draw", rect: "draw", ellipse: "draw", line: "draw", arrow: "draw", eraser: "draw", dimension: "measure" };
+const TOOL_KEYS = { v: "select", h: "hand", i: "textselect", u: "highlight", w: "underline", s: "strike", n: "sticky", t: "text", p: "freehand", r: "rect", o: "ellipse", l: "line", a: "arrow", c: "cloud", d: "cloud_review", e: "eraser", m: "dimension", k: "callout" };
+const TOOL_TAB = { select: "home", hand: "home", textselect: "home", highlight: "annotate", underline: "annotate", strike: "annotate", sticky: "annotate", text: "annotate", callout: "annotate", cloud_review: "annotate", cloud: "draw", freehand: "draw", rect: "draw", ellipse: "draw", line: "draw", arrow: "draw", eraser: "draw", dimension: "measure" };
 
 document.addEventListener("keydown", (e) => {
   const tag = document.activeElement?.tagName;
@@ -3332,6 +3766,7 @@ document.addEventListener("keydown", (e) => {
     else if (e.key === "0") { e.preventDefault(); window.fitWidth(); }
     return;
   }
+  if (e.key === "F11") { e.preventDefault(); window.toggleFullScreen(); return; }
   if (typing || document.getElementById("modalOverlay")) return;
   if (e.key === "F3") {
     e.preventDefault();
@@ -3364,6 +3799,15 @@ document.addEventListener("keydown", (e) => {
   if (!State.pdf) return;
   if (e.key === "ArrowLeft" || e.key === "PageUp") { e.preventDefault(); window.prevPage(); return; }
   if (e.key === "ArrowRight" || e.key === "PageDown") { e.preventDefault(); window.nextPage(); return; }
+  if (e.key === " " || ((e.key === "ArrowDown" || e.key === "ArrowUp") && !sel)) {
+    e.preventDefault();
+    const v = document.getElementById("viewer");
+    const step = e.key === " " ? v.clientHeight * 0.85 : 60;
+    const dir = e.key === "ArrowUp" || (e.key === " " && e.shiftKey) ? -1 : 1;
+    if (isContinuous() || (dir > 0 ? v.scrollTop + v.clientHeight < v.scrollHeight - 2 : v.scrollTop > 0)) v.scrollBy({ top: dir * step });
+    else if (dir > 0) window.nextPage(); else window.prevPage();
+    return;
+  }
   if (e.key === "Home") { goToPage(1); return; }
   if (e.key === "End") { goToPage(State.pdf.numPages); return; }
   const t = !e.altKey && TOOL_KEYS[e.key.toLowerCase()];
@@ -3413,6 +3857,7 @@ window.isDirty = () => State.dirty;
 // =====================================================================
 if (State.darkMode) document.body.classList.add("dark");
 document.getElementById("appVersion").textContent = "v" + APP_VERSION;
+renderViewControls();
 renderEmptyState();
 UI.renderRibbon();
 UI.renderSidebar();

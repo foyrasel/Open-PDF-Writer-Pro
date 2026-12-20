@@ -49,6 +49,10 @@ fill forms and export, 100% offline, MIT licensed.
 
 ## Screenshots
 
+**Page layouts**: single page, continuous scrolling, two pages, or two pages continuous, with zoom and full screen in the status bar:
+
+![Page layouts](docs/screenshots/page-layouts.png)
+
 **Measure to scale**: set the drawing scale (or calibrate from a known dimension), then
 measure lengths, areas, perimeters and angles in mm, m or ft-in:
 
@@ -85,7 +89,12 @@ review clouds and stamps:
 ## Features
 
 ### Reading & navigation
-- Open, read, zoom (25–400%), rotate view, thumbnails sidebar, bookmarks
+- Open, read, zoom (25–600%), rotate view, thumbnails sidebar, bookmarks
+- **Page layouts** — single page, continuous scrolling, two pages side by side, and two pages continuous, from the status bar or the View tab
+- **Status bar zoom** — slider, preset menu, Fit width and Fit page, plus **full screen** reading (`F11`)
+- **Select and copy text** with the Select Text tool (`I`), including text added by OCR
+- **Links and contents** — click links inside the PDF to jump to the page, and open the PDF's own table of contents in the Marks panel
+- **Remembers where you were** — each file reopens at the page and zoom you left it
 - **Full-text search (Ctrl+F)** — every match highlighted, jump with `Enter`/`F3`, case toggle
 - **Dark mode** — the app goes dark, your document stays readable
 - **Recent files** — last 10 documents, one click to reopen (start screen + Home tab)
@@ -191,7 +200,9 @@ npm run dist:linux   # Linux .AppImage
 | `Ctrl+=` / `Ctrl+-` | Zoom in / out | `D` / `E` | Cloud + Note / Eraser |
 | `←` / `→` | Previous / next page | `Delete` | Delete selected annotation |
 | `M` / `K` | Measure length / Callout | `Ctrl+D` | Duplicate selected markup |
-| `Enter` / double-click | Finish a polyline, area or perimeter | `Backspace` | Remove the last point while drawing |
+| Right-click / `Enter` / double-click | Finish a polyline, polygon, cloud polygon, area or perimeter | `Backspace` | Remove the last point while drawing |
+| `I` | Select and copy text | `F11` | Full screen |
+| `Space` / `Shift+Space` | Scroll down / up | `PgUp` / `PgDn` | Previous / next page |
 | `Shift` (drawing) | Lock to 15° steps | `Alt` (measuring) | Turn off snapping |
 | `Esc` | Cancel the tool or close dialogs | `Ctrl+/` | Show all shortcuts |
 
@@ -230,6 +241,7 @@ npm run dist:linux   # Linux .AppImage
 - [ ] PDF compare (diff two revisions side by side)
 - [x] OCR for scanned documents, English and Bangla (v2.3)
 - [x] Windows installer with Open with for PDFs (v2.3)
+- [x] Continuous and two-page views, text selection, links and table of contents (v2.4)
 - [ ] Fill existing AcroForm fields
 - [ ] Multi-language UI (help wanted!)
 - [ ] Auto-update & code signing
