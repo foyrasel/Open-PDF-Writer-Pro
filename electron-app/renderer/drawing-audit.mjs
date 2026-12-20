@@ -84,6 +84,8 @@ const ID = [1, 0, 0, 1, 0, 0];
 // width in points), each tagged with the optional content (layer) id it is in.
 export function analyzeOperatorList(ol, OPS) {
   const texts = [], strokes = [];
+  let images = 0;
+  const IMAGES = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup, OPS.paintImageMaskXObjectGroup, OPS.paintImageMaskXObjectRepeat, OPS.paintSolidColorImageMask].filter(v => v !== undefined));
   const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter(v => v !== undefined));
   let g = { ctm: ID, lw: 1, fontSize: 0, hscale: 1, cs: 0, ws: 0, rise: 0, leading: 0 };
   const stack = [];
@@ -159,9 +161,10 @@ export function analyzeOperatorList(ol, OPS) {
       }
       default:
         if (STROKES.has(fn)) strokes.push({ width: g.lw * scaleOf(g.ctm), box: null, layer: layerNow() });
+        else if (IMAGES.has(fn)) images++;
     }
   }
-  return { texts, strokes };
+  return { texts, strokes, images };
 }
 
 // Turn the raw runs into a report for one page.
@@ -188,6 +191,7 @@ export function auditPage(raw, opts) {
   for (const t of items) { const l = L(t.layer); l.texts++; l.heights.add(t.hmm); }
   for (const s of raw.strokes) { const l = L(s.layer); l.strokes++; l.weights.add(roundMm(s.width * MM_PER_PT)); }
   return {
+    images: raw.images || 0,
     texts: items,
     weights: [...weights.values()].sort((a, b) => a.width - b.width),
     layers: [...layers.values()].sort((a, b) => a.name.localeCompare(b.name)),

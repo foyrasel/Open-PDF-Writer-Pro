@@ -2294,6 +2294,8 @@ function auditResultHtml(res) {
   const chip = (n, label, bad) => `<span class="au-chip ${n && bad ? "bad" : "good"}">${n} ${label}</span>`;
   let h = `<div class="au-summary">${chip(f.texts.filter(x => x.t.status === "small").length, "text too small", true)}${chip(f.texts.filter(x => x.t.status === "big").length, "text too big", true)}${chip(f.weights.length, "line weight issues", true)}</div>`;
   h += `<p class="side-note">${res.pages.length} page${res.pages.length === 1 ? "" : "s"}, ${nText} text items, ${nLines} lines. ${res.pages.map(p => `Page ${p.n}: ${p.paper || "custom size"} (${Math.round(p.wmm)} × ${Math.round(p.hmm)} mm)`).join(", ")}.</p>`;
+  const scans = res.pages.filter(p => !p.texts.length && !p.weights.length && p.images);
+  if (scans.length) h += `<p class="side-note warn">${scans.length === res.pages.length ? (res.pages.length === 1 ? "This page is" : "These pages are") : `Page${scans.length === 1 ? "" : "s"} ${scans.map(p => p.n).join(", ")} ${scans.length === 1 ? "is" : "are"}`} a scanned image, so there is no real text or line work to measure. The audit reads PDFs plotted straight from CAD (AutoCAD's Plot to PDF or DWG to PDF), not scans or PDFs printed through a scanner.</p>`;
   if (!nText && nLines) h += `<p class="side-note warn">No real text was found. AutoCAD may have drawn SHX text as lines, which can't be measured. Plot with TrueType fonts, or turn on PDFSHX, to check text sizes.</p>`;
   if (res.docVersion !== State.docVersion) h += `<p class="side-note warn">The document has changed since this audit. Run it again.</p>`;
   // text sizes by category

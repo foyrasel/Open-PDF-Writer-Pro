@@ -73,3 +73,11 @@ test("operator list: widths, text sizes and layers come out in printed units", (
   assert.deepEqual(rep.weights.map(w => w.width), [0.25, 0.5]);
   assert.deepEqual(rep.layers.map(l => l.name), ["", "S-BEAM", "S-TEXT"]);
 });
+
+test("a scanned page reports its images and nothing to measure", () => {
+  const O = { ...OPS, paintImageXObject: 85 };
+  const raw = A.analyzeOperatorList({ fnArray: [O.save, O.transform, O.paintImageXObject, O.restore], argsArray: [null, [842, 0, 0, 595, 0, 0], ["img_p0_1", 3300, 2300], null] }, O);
+  assert.equal(raw.images, 1);
+  assert.equal(raw.texts.length + raw.strokes.length, 0);
+  assert.equal(A.auditPage(raw, { rules: A.presetRules("A3"), allowedWeights: [], minPrint: 0.13 }).images, 1);
+});
