@@ -71,6 +71,10 @@ review clouds and stamps:
 
 ![Drawing audit](docs/screenshots/drawing-audit.png)
 
+**Fill in forms you receive** and place your signature, then save a copy that stays fillable:
+
+![Fill in forms](docs/screenshots/fill-forms.png)
+
 **Design review with cloud marks** — numbered issue badges, status tracking, comments:
 
 ![Design review](docs/screenshots/design-review.png)
@@ -154,6 +158,12 @@ review clouds and stamps:
 - **Copy Text** (drag over any text) and **Page Text** (copy a whole page)
 - Runs fully offline on your computer; nothing is uploaded
 - Opening a scan shows a hint in the status bar
+
+### Writing on PDFs you receive
+- **Fill in forms**: text boxes, checkboxes, radio buttons and lists in a received PDF become fillable over the page; Save writes the answers into the PDF's own fields, so the copy stays fillable
+- **Signature** (Home or Edit tab): draw it, type it, or load a scan (the white paper is made see-through), then click to place it and drag its corners to size it; you can keep it on this computer for next time
+- **Blank pages**: insert one or more, the same size as the current page or A4, A3, Letter or Legal
+- **Images to PDF**: turn photos or scans (PNG, JPEG, WebP, BMP, GIF) into a new PDF, each as its own page, at the image size or fitted to A4 or Letter, or add them to the end of the open PDF
 
 ### Page operations (saved into the PDF)
 - Rotate pages, extract pages by range, delete, insert from another PDF, move, split, merge, crop
@@ -264,7 +274,8 @@ npm run dist:linux   # Linux .AppImage
 - [x] OCR for scanned documents, English and Bangla (v2.3)
 - [x] Windows installer with Open with for PDFs (v2.3)
 - [x] Continuous and two-page views, text selection, links and table of contents (v2.4)
-- [ ] Fill existing AcroForm fields
+- [x] Fill existing form fields, signatures, blank pages and images to PDF (v2.4)
+- [x] Drawing audit and drawing review tools (v2.4)
 - [ ] Multi-language UI (help wanted!)
 - [ ] Auto-update & code signing
 - [ ] winget / Homebrew distribution

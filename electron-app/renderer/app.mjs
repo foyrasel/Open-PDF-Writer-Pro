@@ -17,6 +17,7 @@ const APP_VERSION = "2.3.0";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
+  formValues: {},
   docVersion: 0, dirty: false,
   currentPage: 1, zoom: 1.0, viewRotation: 0,
   activeTab: "home", activeTool: "select",
@@ -737,6 +738,7 @@ async function drawPage(pageNum) {
     attachToolHandlers(container, pageNum);
     renderSearchHighlights(container, pageNum, vp);
     loadPageLinks(pageNum);
+    renderFormLayer(container, pageNum);
     try {
       const tl = new pdfjsLib.TextLayer({ textContentSource: page.streamTextContent({ includeMarkedContent: true, disableNormalization: true }), container: textDiv, viewport: vp });
       await tl.render();
@@ -854,6 +856,272 @@ function savePosition() {
 function savedPosition() {
   try { return JSON.parse(localStorage.getItem("opdf-pos:" + fileKey()) || "null"); } catch { return null; }
 }
+
+
+// ---------- blank pages ----------
+const PAGE_SIZES = { a4: [595.28, 841.89], a3: [841.89, 1190.55], letter: [612, 792], legal: [612, 1008] };
+window.showBlankPageDialog = () => {
+  if (!State.pdf) return;
+  showModal(`<h3>Insert blank pages</h3>
+    <label>Size</label><select id="bpSize"><option value="same">Same as page ${State.currentPage}</option><option value="a4">A4</option><option value="a3">A3</option><option value="letter">Letter</option><option value="legal">Legal</option></select>
+    <label>Orientation</label><select id="bpOrient"><option value="auto">As the size above</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select>
+    <label>How many</label><input type="number" id="bpCount" min="1" max="100" value="1" />
+    <label>Where</label><select id="bpPos"><option value="after">After page ${State.currentPage}</option><option value="before">Before page ${State.currentPage}</option><option value="end">At the end</option></select>
+    <div class="actions"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="insertBlankPages()">Insert</button></div>`);
+};
+window.insertBlankPages = async () => {
+  const sizeKey = document.getElementById("bpSize").value, orient = document.getElementById("bpOrient").value;
+  const n = clamp(parseInt(document.getElementById("bpCount").value, 10) || 1, 1, 100), pos = document.getElementById("bpPos").value;
+  closeModal();
+  try {
+    let [w, h] = PAGE_SIZES[sizeKey] || [0, 0];
+    if (sizeKey === "same") { const info = await getPageInfo(State.currentPage); w = info.w; h = info.h; }
+    if (orient === "portrait" && w > h) [w, h] = [h, w];
+    if (orient === "landscape" && h > w) [w, h] = [h, w];
+    const at = pos === "after" ? State.currentPage : pos === "before" ? State.currentPage - 1 : State.pdf.numPages;
+    snapshot();
+    await withPdfLib(async (doc) => { for (let i = 0; i < n; i++) doc.insertPage(at + i, [w, h]); });
+    remapPages(p => p > at ? p + n : p);
+    State.currentPage = at + 1;
+    await renderPage(State.currentPage, { keepScroll: false }); UI.renderSidebar();
+    toast(`Inserted ${n} blank page${n > 1 ? "s" : ""}`);
+  } catch (err) { console.error(err); toast("Insert failed: " + err.message); }
+};
+
+// ---------- images to PDF ----------
+async function imageFileToPng(file) {
+  // PNG and JPEG go in as they are; other images (WebP, BMP, GIF) are converted to PNG
+  const buf = new Uint8Array(await file.arrayBuffer());
+  if (/^image\/(png|jpeg)$/.test(file.type)) return { bytes: buf, type: file.type };
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error(file.name + " can't be read as an image")); im.src = url; });
+    const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    c.getContext("2d").drawImage(img, 0, 0);
+    const blob = await new Promise(r => c.toBlob(r, "image/png"));
+    return { bytes: new Uint8Array(await blob.arrayBuffer()), type: "image/png" };
+  } finally { URL.revokeObjectURL(url); }
+}
+window.showImagesToPdfDialog = () => {
+  showModal(`<h3>Images to PDF</h3><p class="side-note">Each image becomes a page, in the order you pick them. PNG, JPEG, WebP, BMP and GIF work.</p>
+    <input type="file" id="i2pFiles" accept="image/*" multiple style="width:100%;padding:6px;" />
+    <label>Page size</label><select id="i2pSize"><option value="image">Same as each image</option><option value="a4">A4, image fitted with a margin</option><option value="letter">Letter, image fitted with a margin</option></select>
+    <label>Where</label><select id="i2pWhere"><option value="new">A new PDF</option>${State.pdf ? `<option value="append">At the end of ${escHtml(State.fileName)}</option>` : ""}</select>
+    <div class="actions"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="imagesToPdf()">Make PDF</button></div>`);
+};
+window.imagesToPdf = async () => {
+  const files = [...(document.getElementById("i2pFiles").files || [])];
+  const size = document.getElementById("i2pSize").value, where = document.getElementById("i2pWhere").value;
+  if (!files.length) { toast("Choose one or more images first"); return; }
+  closeModal();
+  setStatus(`Adding ${files.length} image${files.length > 1 ? "s" : ""}…`);
+  try {
+    const addAll = async (doc) => {
+      for (const f of files) {
+        const { bytes, type } = await imageFileToPng(f);
+        const img = type === "image/jpeg" ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+        // 96 dpi, the usual screen resolution, sets the size of an image page
+        const iw = img.width * 0.75, ih = img.height * 0.75;
+        if (size === "image") { doc.addPage([iw, ih]).drawImage(img, { x: 0, y: 0, width: iw, height: ih }); continue; }
+        let [pw, ph] = PAGE_SIZES[size];
+        if (iw > ih) [pw, ph] = [ph, pw]; // landscape images on landscape pages
+        const m = 28, s = Math.min((pw - 2 * m) / iw, (ph - 2 * m) / ih, 1);
+        doc.addPage([pw, ph]).drawImage(img, { x: (pw - iw * s) / 2, y: (ph - ih * s) / 2, width: iw * s, height: ih * s });
+      }
+    };
+    if (where === "append" && State.pdf) {
+      const at = State.pdf.numPages;
+      snapshot();
+      await withPdfLib(addAll);
+      State.currentPage = at + 1;
+      await renderPage(State.currentPage, { keepScroll: false }); UI.renderSidebar();
+      toast(`Added ${files.length} image page${files.length > 1 ? "s" : ""}`);
+    } else {
+      const doc = await window.PDFLib.PDFDocument.create();
+      await addAll(doc);
+      const bytes = await doc.save();
+      const name = (files.length === 1 ? files[0].name.replace(/\.[^.]+$/, "") : "images") + ".pdf";
+      await loadPdfBytes(bytes, name, null);
+      State.dirty = true; State.newDocument = true; updateTitle();
+      toast(`Made a ${files.length}-page PDF. Save it to keep it.`, 4000);
+    }
+  } catch (err) { console.error(err); toast("Images to PDF failed: " + err.message, 5000); }
+  setStatus("Ready");
+};
+
+// ---------- signatures ----------
+// Draw, type or load your signature once; it is kept on this computer only
+// and placed on the page as an image wherever you click.
+window.showSignatureDialog = () => {
+  if (!State.pdf) { toast("Open a PDF first"); return; }
+  const saved = localStorage.getItem("opdf-signature");
+  showModal(`<h3>Your signature</h3>
+    <div class="sig-tabs"><button data-sig="draw" class="on">Draw</button><button data-sig="type">Type</button><button data-sig="image">Image</button></div>
+    <div class="sig-pane" data-pane="draw"><canvas id="sigPad" width="520" height="160"></canvas><div class="sig-row"><span class="side-note">Draw with the mouse or a pen.</span><button onclick="clearSigPad()">Clear</button></div></div>
+    <div class="sig-pane" data-pane="type" hidden><input type="text" id="sigName" placeholder="Type your name" style="width:100%" /><select id="sigFont"><option value="'Segoe Script', 'Brush Script MT', cursive">Script</option><option value="'Lucida Handwriting', 'Segoe Print', cursive">Handwriting</option><option value="Georgia, serif">Serif italic</option></select><canvas id="sigTyped" width="520" height="120"></canvas></div>
+    <div class="sig-pane" data-pane="image" hidden><input type="file" id="sigFile" accept="image/png,image/jpeg" style="width:100%" /><p class="side-note">A scan or photo of your signature on white paper works best. The white is made see-through.</p><canvas id="sigImg" width="520" height="160"></canvas></div>
+    ${saved ? `<p class="side-note">Saved signature: <img src="${saved}" style="height:34px;vertical-align:middle;background:#fff;border:1px solid #e5e7eb"> <a href="#" onclick="useSavedSignature();return false;">use it</a> · <a href="#" onclick="forgetSignature();return false;">forget it</a></p>` : ""}
+    <label class="inline"><input type="checkbox" id="sigRemember" ${saved ? "checked" : ""}/> Keep it on this computer for next time</label>
+    <div class="actions"><button onclick="closeModal()">Cancel</button><button class="primary" onclick="useSignature()">Place on the page</button></div>`, { wide: true });
+  let mode = "draw";
+  document.querySelectorAll(".sig-tabs button").forEach(b => b.onclick = () => {
+    mode = b.dataset.sig;
+    document.querySelectorAll(".sig-tabs button").forEach(x => x.classList.toggle("on", x === b));
+    document.querySelectorAll(".sig-pane").forEach(p => { p.hidden = p.dataset.pane !== mode; });
+  });
+  window.__sigMode = () => mode;
+  const pad = document.getElementById("sigPad"), ctx = pad.getContext("2d");
+  ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#0b1f66";
+  let drawing = false, last = null;
+  const pos = (e) => { const r = pad.getBoundingClientRect(); return [(e.clientX - r.left) * pad.width / r.width, (e.clientY - r.top) * pad.height / r.height]; };
+  pad.onpointerdown = (e) => { drawing = true; last = pos(e); pad.setPointerCapture(e.pointerId); pad.dataset.used = "1"; };
+  pad.onpointermove = (e) => { if (!drawing) return; const p = pos(e); ctx.beginPath(); ctx.moveTo(...last); ctx.lineTo(...p); ctx.stroke(); last = p; };
+  pad.onpointerup = () => { drawing = false; };
+  const typed = () => {
+    const c = document.getElementById("sigTyped"), t = c.getContext("2d");
+    t.clearRect(0, 0, c.width, c.height);
+    const name = document.getElementById("sigName").value.trim();
+    if (!name) return;
+    const font = document.getElementById("sigFont").value;
+    let fs = 64; t.font = `italic ${fs}px ${font}`;
+    while (t.measureText(name).width > c.width - 20 && fs > 16) { fs -= 2; t.font = `italic ${fs}px ${font}`; }
+    t.fillStyle = "#0b1f66"; t.textBaseline = "middle"; t.fillText(name, 10, c.height / 2);
+  };
+  document.getElementById("sigName").oninput = typed; document.getElementById("sigFont").onchange = typed;
+  document.getElementById("sigFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const url = URL.createObjectURL(f);
+    const img = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
+    const c = document.getElementById("sigImg"), t = c.getContext("2d");
+    const s = Math.min(c.width / img.naturalWidth, c.height / img.naturalHeight);
+    c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+    t.drawImage(img, 0, 0, c.width, c.height);
+    const d = t.getImageData(0, 0, c.width, c.height); // white paper -> transparent
+    for (let i = 0; i < d.data.length; i += 4) { const lum = (d.data[i] + d.data[i + 1] + d.data[i + 2]) / 3; if (lum > 200) d.data[i + 3] = 0; else if (lum > 150) d.data[i + 3] = Math.round((200 - lum) / 50 * 255); }
+    t.putImageData(d, 0, 0);
+    c.dataset.used = "1";
+    URL.revokeObjectURL(url);
+  };
+};
+window.clearSigPad = () => { const pad = document.getElementById("sigPad"); pad.getContext("2d").clearRect(0, 0, pad.width, pad.height); delete pad.dataset.used; };
+// Crop a canvas to what was drawn on it
+function trimCanvas(c) {
+  const t = c.getContext("2d"), { data, width, height } = t.getImageData(0, 0, c.width, c.height);
+  let x0 = width, y0 = height, x1 = -1, y1 = -1;
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) if (data[(y * width + x) * 4 + 3] > 10) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  if (x1 < 0) return null;
+  const pad = 4, out = document.createElement("canvas");
+  out.width = x1 - x0 + 1 + pad * 2; out.height = y1 - y0 + 1 + pad * 2;
+  out.getContext("2d").drawImage(c, x0 - pad, y0 - pad, out.width, out.height, 0, 0, out.width, out.height);
+  return out;
+}
+window.useSignature = () => {
+  const mode = window.__sigMode?.() || "draw";
+  const c = document.getElementById(mode === "draw" ? "sigPad" : mode === "type" ? "sigTyped" : "sigImg");
+  const t = c && trimCanvas(c);
+  if (!t) { toast(mode === "draw" ? "Draw your signature first" : mode === "type" ? "Type your name first" : "Choose an image first"); return; }
+  const src = t.toDataURL("image/png");
+  if (document.getElementById("sigRemember")?.checked) localStorage.setItem("opdf-signature", src); else localStorage.removeItem("opdf-signature");
+  startPlacingSignature(src, t.width / t.height);
+};
+window.useSavedSignature = () => {
+  const src = localStorage.getItem("opdf-signature"); if (!src) return;
+  const im = new Image(); im.onload = () => startPlacingSignature(src, im.naturalWidth / im.naturalHeight); im.src = src;
+};
+window.forgetSignature = () => { localStorage.removeItem("opdf-signature"); closeModal(); toast("Saved signature removed from this computer"); };
+function startPlacingSignature(src, ratio) {
+  closeModal();
+  State.pendingSignature = { src, ratio: ratio || 3 };
+  setActiveTool("place_signature");
+  setStatus("Click where the signature goes. Drag its corners afterwards to resize it.");
+}
+
+// ---------- filling form fields in a received PDF ----------
+// The PDF's own fields get inputs over the page. What you type is kept in
+// State.formValues (by field name) and written into the fields when saving,
+// so the saved copy stays fillable.
+const pageFields = new Map(); // `${docVersion}:${page}` -> [{ name, type, ... }]
+async function loadPageFields(pageNum) {
+  const key = State.docVersion + ":" + pageNum;
+  if (pageFields.has(key)) return pageFields.get(key);
+  const out = [];
+  try {
+    const page = await State.pdf.getPage(pageNum);
+    const vp = page.getViewport({ scale: 1 });
+    for (const a of await page.getAnnotations({ intent: "display" })) {
+      if (a.subtype !== "Widget" || !a.rect || !a.fieldName || a.hidden) continue;
+      let type = null;
+      if (a.fieldType === "Tx") type = "text";
+      else if (a.fieldType === "Ch") type = "choice";
+      else if (a.fieldType === "Btn" && a.checkBox) type = "checkbox";
+      else if (a.fieldType === "Btn" && a.radioButton) type = "radio";
+      if (!type) continue;
+      const p1 = applyT(vp.transform, a.rect[0], a.rect[1]), p2 = applyT(vp.transform, a.rect[2], a.rect[3]);
+      out.push({
+        id: a.id, name: a.fieldName, type, readOnly: !!a.readOnly, multiline: !!a.multiLine, maxLen: a.maxLen || 0,
+        value: a.fieldValue, on: type === "checkbox" ? a.exportValue : a.buttonValue, options: (a.options || []).map(o => ({ v: o.exportValue, l: o.displayValue })),
+        fontSize: a.defaultAppearanceData?.fontSize || 0, align: ["left", "center", "right"][a.textAlignment || 0],
+        x: Math.min(p1.x, p2.x), y: Math.min(p1.y, p2.y), w: Math.abs(p2.x - p1.x), h: Math.abs(p2.y - p1.y),
+      });
+    }
+  } catch (err) { console.warn("Form fields", err); }
+  pageFields.set(key, out);
+  if (out.length && !State.formHintShown) { State.formHintShown = true; setStatus("This PDF has form fields. Click a field to fill it in, then Save."); }
+  return out;
+}
+const fieldValue = (f) => (f.name in State.formValues ? State.formValues[f.name] : f.value);
+async function renderFormLayer(container, pageNum) {
+  const fields = await loadPageFields(pageNum);
+  container.querySelector(".form-layer")?.remove();
+  if (!fields.length) return;
+  const z = State.zoom;
+  const layer = document.createElement("div");
+  layer.className = "form-layer";
+  for (const f of fields) {
+    let el;
+    const v = fieldValue(f);
+    if (f.type === "text") {
+      el = document.createElement(f.multiline ? "textarea" : "input");
+      el.value = v == null ? "" : String(v);
+      if (f.maxLen) el.maxLength = f.maxLen;
+      el.style.fontSize = Math.max(6, Math.min(f.fontSize || 11, f.multiline ? 12 : 14, f.multiline ? 99 : f.h * 0.7) * z) + "px";
+      el.style.textAlign = f.align;
+      el.oninput = () => setFieldValue(f.name, el.value);
+    } else if (f.type === "choice") {
+      el = document.createElement("select");
+      el.innerHTML = `<option value=""></option>` + f.options.map(o => `<option value="${escHtml(o.v)}">${escHtml(o.l)}</option>`).join("");
+      el.value = Array.isArray(v) ? v[0] || "" : v || "";
+      el.style.fontSize = Math.max(6, Math.min(f.h * 0.6, 12) * z) + "px";
+      el.onchange = () => setFieldValue(f.name, el.value);
+    } else {
+      el = document.createElement("button");
+      el.type = "button";
+      el.className = "ff-check" + (f.type === "radio" ? " ff-radio" : "");
+      const isOn = () => { const cur = fieldValue(f); return f.type === "checkbox" ? (cur && cur !== "Off") : cur === f.on; };
+      const paint = () => { el.textContent = isOn() ? (f.type === "radio" ? "●" : "✓") : ""; el.setAttribute("aria-pressed", isOn() ? "true" : "false"); };
+      paint();
+      el.style.fontSize = Math.max(6, f.h * 0.8 * z) + "px";
+      el.onclick = () => {
+        if (f.type === "checkbox") setFieldValue(f.name, isOn() ? "Off" : (f.on || "Yes"));
+        else setFieldValue(f.name, f.on);
+        document.querySelectorAll(`.form-layer [data-field="${CSS.escape(f.name)}"]`).forEach(b => b._paint?.());
+      };
+      el._paint = paint;
+    }
+    el.dataset.field = f.name;
+    el.title = f.name;
+    if (f.readOnly) el.disabled = true;
+    Object.assign(el.style, { left: f.x * z + "px", top: f.y * z + "px", width: f.w * z + "px", height: f.h * z + "px" });
+    el.addEventListener("pointerdown", (e) => e.stopPropagation());
+    layer.appendChild(el);
+  }
+  container.appendChild(layer);
+}
+function setFieldValue(name, value) {
+  State.formValues[name] = value;
+  markDirty();
+}
+window.fillFormDebug = () => ({ values: State.formValues });
 
 // ---------- links inside the PDF ----------
 const pageLinks = new Map(); // `${docVersion}:${page}` -> [{ x, y, w, h, url, dest }]
@@ -1278,6 +1546,7 @@ function setActiveTool(tool) {
   if (v) v.style.cursor = tool === "hand" ? "grab" : "";
   document.querySelectorAll(".annotation-layer").forEach(l => l.style.cursor = cursorFor(tool));
   document.body.classList.toggle("tool-textselect", tool === "textselect");
+  document.body.classList.toggle("tool-select", tool === "select");
   if (tool !== "textselect") window.getSelection()?.removeAllRanges();
   setStatus(TOOL_HINTS[tool] || (State.pdf ? "Ready" : "Open a PDF to start"));
 }
@@ -1314,6 +1583,7 @@ const TOOL_HINTS = {
   mcircle: "Click the centre, then a point on the circle.",
   calibrate: "Click both ends of a line whose real length you know.",
   udl: "Click the start and end of the distributed load.",
+  place_signature: "Click where the signature goes.",
   bar_straight: "Click both ends of the bar.", bar_l: "Click the start of the bar, then the end where it bends. Flip the bend in the panel.",
   bar_135: "Click the start of the bar, then the end with the 135° hook.", bar_u: "Click both ends of the U bar.",
   bar_lap: "Click both ends of the lap.", stirrup: "Drag to draw the stirrup or tie around the bars.",
@@ -1577,6 +1847,14 @@ function attachToolHandlers(container, pageNum) {
       addAnnotation(a);
       setActiveTool("select");
       setTimeout(() => document.getElementById("annBody")?.focus(), 30);
+      return;
+    }
+    if (tool === "place_signature" && State.pendingSignature) {
+      const { src, ratio } = State.pendingSignature;
+      const w = 150, h = w / ratio;
+      addAnnotation(newAnn("image", pageNum, { x: raw.x - w / 2, y: raw.y - h / 2, width: w, height: h, src, opacity: 1, signature: true }));
+      State.pendingSignature = null;
+      setActiveTool("select");
       return;
     }
     if (tool.startsWith("stamp_")) {
@@ -2301,6 +2579,7 @@ async function buildOutputPdf() {
     italic: await doc.embedFont(StandardFonts.HelveticaOblique), boldItalic: await doc.embedFont(StandardFonts.HelveticaBoldOblique),
   };
   const pages = doc.getPages();
+  writeFormValues(doc, L, fonts.regular);
   const replaced = new Set();
   const san = (t) => { const r = G.toWinAnsi(t); r.replaced.forEach?.(c => replaced.add(c)); if (r.replaced === true) replaced.add("?"); return r.text; };
   const byPage = new Map();
@@ -2405,6 +2684,30 @@ async function buildOutputPdf() {
 }
 window.buildOutputPdf = buildOutputPdf;
 
+// Put typed form values into the PDF's own fields, keeping them fillable
+function writeFormValues(doc, L, font) {
+  const names = Object.keys(State.formValues || {});
+  if (!names.length) return;
+  const form = doc.getForm();
+  let needAppearances = false;
+  for (const name of names) {
+    const v = State.formValues[name];
+    let f; try { f = form.getField(name); } catch { continue; }
+    try {
+      if (f instanceof L.PDFTextField) {
+        // a box of several lines set to auto size (or a huge size) would print its text huge: use 10 pt there
+        const daSize = parseFloat((/([\d.]+)\s+Tf/.exec(f.acroField.getDefaultAppearance() || "") || [])[1] || "0");
+        if (f.isMultiline() && (!daSize || daSize > 24)) { try { f.setFontSize(10); } catch {} }
+        f.setText(v == null ? "" : String(v));
+        try { f.updateAppearances(font); } catch { needAppearances = true; } // text the standard font can't show
+      } else if (f instanceof L.PDFCheckBox) { if (v && v !== "Off") f.check(); else f.uncheck(); }
+      else if (f instanceof L.PDFRadioGroup) { if (v) f.select(v); else f.clear(); }
+      else if (f instanceof L.PDFDropdown || f instanceof L.PDFOptionList) { if (v) f.select(v); else f.clear(); }
+    } catch (err) { console.warn("Form value", name, err); }
+  }
+  if (needAppearances) doc.getForm().acroForm.dict.set(L.PDFName.of("NeedAppearances"), L.PDFBool.True);
+}
+
 function uniqueName(form, base) {
   const names = new Set(form.getFields().map(f => f.getName()));
   if (!names.has(base)) return base;
@@ -2453,7 +2756,7 @@ async function loadPdfBytes(bytes, fileName, filePath) {
     pdf, pdfBytes: bytes, fileName: fileName || "document.pdf", filePath: filePath || null,
     docVersion: State.docVersion + 1, dirty: false, currentPage: 1, viewRotation: 0,
     annotations: {}, comments: {}, selectedAnnotationId: null, editingId: null, draft: null,
-    nextIssueNumber: 1, textCache: {}, search: null, ocConfig: null, layers: [], outline: [],
+    nextIssueNumber: 1, textCache: {}, search: null, ocConfig: null, layers: [], outline: [], formValues: {}, formHintShown: false, newDocument: false,
   });
   State.encrypted = !!password;
   if (!State.encrypted) {
@@ -3578,7 +3881,8 @@ function stampPicker() {
 }
 
 function RIBBON_HOME() {
-  return group("File", ico("📂", "Open", "UI.openPdf()", "Open (Ctrl O)") + ico("💾", "Save", "UI.savePdf()", "Save a copy with markups (Ctrl S)") + ico("🕘", "Recent", "showRecentModal()") + ico("🔍", "Find", "openSearch()", "Find (Ctrl F)"))
+  return group("File", ico("📂", "Open", "UI.openPdf()", "Open (Ctrl O)") + ico("💾", "Save", "UI.savePdf()", "Save a copy with markups (Ctrl S)") + ico("🕘", "Recent", "showRecentModal()") + ico("🖼", "Images to PDF", "showImagesToPdfDialog()", "Make a PDF from images") + ico("🔍", "Find", "openSearch()", "Find (Ctrl F)"))
+    + group("Sign", ico("✍", "Signature", "showSignatureDialog()", "Draw, type or load your signature and place it"))
     + group("Edit", ico("↶", "Undo", "undo()", "Undo (Ctrl Z)") + ico("↷", "Redo", "redo()", "Redo (Ctrl Y)"))
     + group("Tools", toolBtn("select", "🖱", "Select", "Select (V)") + toolBtn("hand", "✋", "Hand", "Pan (H, or hold the middle button)") + toolBtn("textselect", "𝙸", "Select Text", "Select text with the mouse and copy it (I)") + toolBtn("dimension", "📏", "Measure", "Measure a length (M)") + toolBtn("cloud_review", "☁", "Review Cloud", "Review cloud with an issue number (D)"))
     + viewControls() + styleControls({ dash: true });
@@ -3658,11 +3962,12 @@ function RIBBON_ENGINEERING() {
 }
 function RIBBON_PAGE() {
   return group("Rotate", ico("↺", "Rotate ←", "rotatePageLeft()", "Rotate this page left") + ico("↻", "Rotate →", "rotatePageRight()", "Rotate this page right"))
-    + group("Organize", ico("📋", "Extract", "showExtractDialog()") + ico("🗑", "Delete", "deletePage()", "Delete this page") + ico("📥", "Insert", "showInsertDialog()") + ico("↕", "Move", "showMoveDialog()"))
-    + group("Operations", ico("✂️", "Split", "showSplitDialog()") + ico("🔗", "Merge", "showMergeDialog()") + ico("🔲", "Crop", "showCropDialog()"));
+    + group("Organize", ico("📋", "Extract", "showExtractDialog()") + ico("🗑", "Delete", "deletePage()", "Delete this page") + ico("📥", "Insert", "showInsertDialog()") + ico("📄", "Blank Page", "showBlankPageDialog()", "Insert blank pages") + ico("↕", "Move", "showMoveDialog()"))
+    + group("Operations", ico("✂️", "Split", "showSplitDialog()") + ico("🔗", "Merge", "showMergeDialog()") + ico("🔲", "Crop", "showCropDialog()") + ico("🖼", "Images to PDF", "showImagesToPdfDialog()", "Make a PDF from images, or add them as pages"));
 }
 function RIBBON_EDIT() {
-  return group("Add", toolBtn("text", "T", "Add Text") + ico("⬜", "Whiteout", "addWhiteout()", "Add a white box to cover content") + ico("🖼", "Image", "addImage()", "Place an image (PNG or JPG)"))
+  return group("Add", toolBtn("text", "T", "Add Text") + ico("⬜", "Whiteout", "addWhiteout()", "Add a white box to cover content") + ico("🖼", "Image", "addImage()", "Place an image (PNG or JPG)") + ico("✍", "Signature", "showSignatureDialog()", "Draw, type or load your signature and place it"))
+    + group("Pages", ico("📄", "Blank Page", "showBlankPageDialog()", "Insert blank pages") + ico("🖼", "Images to PDF", "showImagesToPdfDialog()", "Make a PDF from images, or add them as pages"))
     + group("Document", ico("ℹ", "Properties", "editMetadata()", "Title, author, subject, keywords"))
     + styleControls();
 }
@@ -3933,7 +4238,7 @@ const UI = {
       setStatus("Saving…");
       const bytes = await buildOutputPdf();
       const base = baseName();
-      const saved = await saveBytesAs(bytes, /-marked$/i.test(base) ? base + ".pdf" : base + "-marked.pdf");
+      const saved = await saveBytesAs(bytes, State.newDocument || /-marked$/i.test(base) ? base + ".pdf" : base + "-marked.pdf");
       if (saved) { State.dirty = false; updateTitle(); }
       setStatus(saved ? "Saved" : "Ready");
     } catch (err) { console.error(err); toast("Save failed: " + err.message, 5000); setStatus("Save failed"); }
@@ -4332,6 +4637,7 @@ window.isDirty = () => State.dirty;
 if (State.darkMode) document.body.classList.add("dark");
 document.getElementById("appVersion").textContent = "v" + APP_VERSION;
 renderViewControls();
+document.body.classList.toggle("tool-select", State.activeTool === "select");
 renderEmptyState();
 UI.renderRibbon();
 UI.renderSidebar();
