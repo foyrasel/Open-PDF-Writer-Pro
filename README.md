@@ -150,6 +150,7 @@ review clouds and stamps:
 - **Text and dimension heights** in printed mm against the paper size (A0 to A4 and ANSI), using the ISO 3098 / BS 8888 minimums: titles, dimensions and notes each have their own limits, and you can set your own
 - **Line weights**: every weight used, with lines that are off the AutoCAD or ISO pen list, too thin to print well, or hairlines flagged
 - **Layers** that AutoCAD wrote into the PDF, with the text, lines and weights on each, and layers that mix line weights
+- **Scanned drawings and printed PDFs**: a scan's text heights are read from the picture with OCR (estimates, good to about 0.2 mm; line weights can't be measured on a scan), and PDFs made with Microsoft Print to PDF are read like CAD plots
 - Click any finding to jump to it, **Mark issues on the drawing** to turn the findings into review marks, or **Export CSV** for the report
 
 ### Scanned PDFs (OCR, new)
@@ -160,6 +161,7 @@ review clouds and stamps:
 - Opening a scan shows a hint in the status bar
 
 ### Writing on PDFs you receive
+- **Edit Text** (Annotate or Edit tab): click a line of text to change it; the old words are covered in white and your text goes on top in the same size and colour (the old words stay in the file underneath)
 - **Fill in forms**: text boxes, checkboxes, radio buttons and lists in a received PDF become fillable over the page; Save writes the answers into the PDF's own fields, so the copy stays fillable
 - **Signature** (Home or Edit tab): draw it, type it, or load a scan (the white paper is made see-through), then click to place it and drag its corners to size it; you can keep it on this computer for next time
 - **Blank pages**: insert one or more, the same size as the current page or A4, A3, Letter or Legal
@@ -180,7 +182,7 @@ review clouds and stamps:
 ## 📦 Install
 
 ### Windows installer (recommended)
-1. Download **`OpenPDFWriter-Setup-2.3.1.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Setup-2.4.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Run it, pick where to install, and finish. You get Start menu and desktop shortcuts, and
    **Open PDF Writer** appears in *Open with* for every PDF
 3. Uninstall any time from Windows Settings → Apps
@@ -189,7 +191,7 @@ review clouds and stamps:
 > Click **More info** → **Run anyway**.
 
 ### Windows (portable, no install)
-1. Download **`OpenPDFWriter-Portable-2.3.1.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Portable-2.4.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
 
