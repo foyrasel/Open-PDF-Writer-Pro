@@ -3,11 +3,35 @@ const { app, BrowserWindow, dialog, ipcMain, shell, Menu } = require("electron")
 const path = require("node:path");
 const fs = require("node:fs");
 
-const APP_VERSION = "2.3.0";
+const APP_VERSION = "2.3.1";
 let mainWindow = null;
 let rendererReady = false;
 let pendingOpen = null;      // a PDF path to open once the renderer is ready
 let allowClose = false;
+let closing = false;
+
+async function confirmClose() {
+  const win = mainWindow;
+  if (!win) return;
+  let dirty = false;
+  try { dirty = await win.webContents.executeJavaScript("typeof window.isDirty === 'function' && window.isDirty()", true); } catch { dirty = false; }
+  if (dirty) {
+    const { response } = await dialog.showMessageBox(win, {
+      type: "warning", title: "Unsaved markups",
+      message: "Save your markups before closing?",
+      detail: "Markups that are not saved will be lost.",
+      buttons: ["Save…", "Close without saving", "Cancel"], defaultId: 0, cancelId: 2, noLink: true,
+    });
+    if (response === 2) return;
+    if (response === 0) {
+      let saved = false;
+      try { saved = await win.webContents.executeJavaScript("window.saveForClose ? window.saveForClose() : false", true); } catch { saved = false; }
+      if (!saved) return; // save was cancelled or failed: keep the window open
+    }
+  }
+  allowClose = true;
+  if (!win.isDestroyed()) win.close();
+}
 
 // One window only: a second launch (e.g. double-clicking another PDF) hands its file to us.
 if (!app.requestSingleInstanceLock()) {
@@ -53,20 +77,15 @@ function createWindow() {
   // Dropping a file onto the window must never navigate away from the app.
   mainWindow.webContents.on("will-navigate", (e) => e.preventDefault());
 
-  // Warn before closing with unsaved markups.
-  mainWindow.on("close", async (e) => {
+  // Closing with unsaved markups: offer Save, Close without saving or Cancel.
+  // The close is stopped first (it can't be stopped after an await), then the
+  // window closes for real once the answer allows it.
+  mainWindow.on("close", (e) => {
     if (allowClose || !mainWindow) return;
-    let dirty = false;
-    try { dirty = await mainWindow.webContents.executeJavaScript("typeof window.isDirty === 'function' && window.isDirty()", true); } catch { dirty = false; }
-    if (!dirty) return;
     e.preventDefault();
-    const { response } = await dialog.showMessageBox(mainWindow, {
-      type: "warning", title: "Unsaved markups",
-      message: "You have markups that are not saved.",
-      detail: "Close anyway and lose them?",
-      buttons: ["Cancel", "Close without saving"], defaultId: 0, cancelId: 0,
-    });
-    if (response === 1) { allowClose = true; mainWindow.close(); }
+    if (closing) return;
+    closing = true;
+    confirmClose().finally(() => { closing = false; });
   });
   mainWindow.on("closed", () => { mainWindow = null; allowClose = false; });
 }
@@ -202,7 +221,12 @@ ipcMain.handle("dialog:save-pdf", async (_evt, bytes, suggestedName, nearPath) =
     });
     if (response !== 1) return null;
   }
-  await fs.promises.writeFile(result.filePath, Buffer.from(bytes));
+  try {
+    await fs.promises.writeFile(result.filePath, Buffer.from(bytes));
+  } catch (err) {
+    const locked = ["EBUSY", "EPERM", "EACCES"].includes(err.code);
+    return { error: locked ? `${path.basename(result.filePath)} is open in another program or the folder is read-only. Close it there, or save under another name.` : err.message };
+  }
   return result.filePath;
 });
 
