@@ -63,6 +63,10 @@ review clouds and stamps:
 
 ![Engineering markup](docs/screenshots/engineering.png)
 
+**Drawing review tools**: rebar with bends and hooks, move text, text size, instruction notes, revision triangles, counts, openings and review stamps:
+
+![Drawing review tools](docs/screenshots/review-tools.png)
+
 **Design review with cloud marks** — numbered issue badges, status tracking, comments:
 
 ![Design review](docs/screenshots/design-review.png)
@@ -116,15 +120,21 @@ review clouds and stamps:
 ### Engineering markup (new in v2.2)
 - Structural symbols: pinned, roller and fixed supports, point load, UDL, moment, north arrow
 - Dimension lines, callouts with a leader, cloud polygons, polylines and polygons
+- **Rebar marks**: straight bar, L bend, 135° hook, U bar, lap splice and stirrup or tie, each with a bar label like `3-T16 @150`; flip the bend side in the panel
+- **Drawing marks**: grid bubble, detail mark, section cut, level mark, weld symbol and bolt group
+- **Drawing review marks**: move text (box the text, then click where it goes), text size, instruction note, insert text caret, missing dimension, checked and wrong marks, numbered revision triangles, count marks with a running total, slab or wall opening, and a hatched delete mark
+- **Review stamps**: Approved, Approved as noted, Revise and resubmit, Not approved and For information
 - Every markup can be selected, moved, resized, restyled, duplicated (`Ctrl+D`) and nudged with the arrow keys
 - **Markups sidebar** with filters (measurements, review, text, symbols, shapes, forms)
 - **Layers sidebar** to hide or show each kind of markup
 
 ### Design review (Acrobat/Bluebeam-style)
 - **Cloud + Note** — draw a cloud around an issue; it gets an auto-numbered badge and opens a comment panel
+- **Review cloud polygon** — the same numbered issue, drawn around any outline; right-click to finish
 - **Cloud only** — visual grouping without a comment
+- **Floating draw toolbar** (`Shift+T` or View → Draw Toolbar) — the drawing tools in a small bar you can drag anywhere over the page
 - Issue lifecycle: 🔴 open → 🟢 accepted / 🔴 rejected / 🔵 completed
-- **Review List** — table of all issues with click-to-navigate
+- **Review List** — table of all issues and revision triangles with click-to-navigate
 - **Export CSV/TXT** — share the issue register with the project team
 
 ### Scanned PDFs (OCR, new)
@@ -202,6 +212,7 @@ npm run dist:linux   # Linux .AppImage
 | `M` / `K` | Measure length / Callout | `Ctrl+D` | Duplicate selected markup |
 | Right-click / `Enter` / double-click | Finish a polyline, polygon, cloud polygon, area or perimeter | `Backspace` | Remove the last point while drawing |
 | `I` | Select and copy text | `F11` | Full screen |
+| `Shift+T` | Floating draw toolbar | | |
 | `Space` / `Shift+Space` | Scroll down / up | `PgUp` / `PgDn` | Previous / next page |
 | `Shift` (drawing) | Lock to 15° steps | `Alt` (measuring) | Turn off snapping |
 | `Esc` | Cancel the tool or close dialogs | `Ctrl+/` | Show all shortcuts |
