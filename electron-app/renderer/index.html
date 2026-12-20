@@ -367,6 +367,21 @@ body.dark .page-wrap { background: #e5e7eb; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 body.tool-textselect .annotation-layer, body.tool-textselect .annotation-layer * { pointer-events: none !important; }
 body:not(.tool-textselect) .textLayer { user-select: none; }
+/* signature dialog */
+.sig-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.sig-tabs button { border: 1px solid #d1d5db; background: #fff; border-radius: 4px; padding: 4px 14px; cursor: pointer; }
+.sig-tabs button.on { border-color: #ea580c; color: #ea580c; background: #fff7ed; }
+.sig-pane canvas { display: block; width: 100%; max-width: 520px; background: #fff; border: 1px dashed #9ca3af; border-radius: 4px; margin: 6px 0; touch-action: none; }
+#sigPad { cursor: crosshair; }
+.sig-row { display: flex; justify-content: space-between; align-items: center; }
+/* fields of a received PDF form */
+.form-layer { position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+.form-layer > * { position: absolute; box-sizing: border-box; margin: 0; padding: 0 2px; border: 1px solid rgba(37, 99, 235, 0.35); background: #e8f0fe; color: #111827; font-family: Helvetica, Arial, sans-serif; border-radius: 1px; outline: none; resize: none; line-height: 1.15; }
+.form-layer > *:focus { border-color: #2563eb; background: #ffffff; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.25); }
+.form-layer > *:disabled { background: #f3f4f6; color: #6b7280; }
+.form-layer .ff-check { display: flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; line-height: 1; }
+.form-layer .ff-radio { border-radius: 50%; }
+body.tool-select .form-layer > * { pointer-events: auto; }
 /* drawing audit panel */
 .audit label { display: block; font-size: 11px; color: #6b7280; margin: 8px 0 3px; }
 .audit .side-input { width: 100%; }
