@@ -541,6 +541,25 @@ body.reading .topbar, body.reading .ribbon, body.reading .ribbon-tabs, body.read
 
 <input type="file" id="fileInput" accept="application/pdf,.pdf" style="display:none" />
 
+<script>
+// If the app can't start in this browser (an older iPad Safari, for example), say so on the page
+// with the browser's version, instead of leaving an empty toolbar.
+(function () {
+  var shown = false;
+  function show(msg) {
+    if (shown) return; shown = true;
+    var ua = navigator.userAgent, m = ua.match(/Version\/([\d.]+)/), os = ua.match(/OS (\d+[_\d]*) like Mac/);
+    var b = document.createElement("div");
+    b.id = "startError";
+    b.style.cssText = "position:fixed;left:12px;right:12px;top:calc(12px + env(safe-area-inset-top));z-index:5000;background:#fef2f2;border:1px solid #fca5a5;color:#991b1b;border-radius:8px;padding:12px 14px;font:14px -apple-system,Segoe UI,Arial,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.15)";
+    b.textContent = "Open PDF Writer couldn't start in this browser. " + msg + " Browser: " + (m ? "Safari " + m[1] : ua.slice(0, 90)) + (os ? ", iPadOS " + os[1].replace(/_/g, ".") : "") + ". Updating iPadOS in Settings, General, Software Update usually fixes this.";
+    document.body.appendChild(b);
+  }
+  window.addEventListener("error", function (e) { if (!window.__appStarted) show((e.message || "A script failed to load") + "."); });
+  window.addEventListener("unhandledrejection", function (e) { if (!window.__appStarted) show(String(e.reason && e.reason.message || e.reason) + "."); });
+  setTimeout(function () { if (!window.__appStarted) show("The tools didn't load."); }, 8000);
+})();
+</script>
 <script type="module" src="./app.mjs"></script>
 </body>
 </html>

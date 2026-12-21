@@ -13,7 +13,7 @@ pdfLibScript.src = "./pdf-lib.min.js";
 document.head.appendChild(pdfLibScript);
 await new Promise((resolve, reject) => { pdfLibScript.onload = resolve; pdfLibScript.onerror = reject; });
 
-const APP_VERSION = "2.5.0";
+const APP_VERSION = "2.5.1";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
@@ -4913,4 +4913,6 @@ updateTitle();
 setStatus("Open a PDF to start");
 window.appReady = true;
 setupTouch();
+window.__appStarted = true;
+document.getElementById("startError")?.remove();
 window.electronAPI?.rendererReady?.();

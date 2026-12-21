@@ -27,6 +27,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Name this build's offline cache
         run: sed -i "s/__BUILD__/${GITHUB_SHA::8}/" electron-app/renderer/sw.js
+      # Browsers, iPad Safari above all, get PDF.js's legacy build, which runs on older Safari.
+      # The desktop app keeps the modern build.
+      - name: Use the legacy PDF.js build for browsers
+        run: |
+          cp electron-app/renderer/legacy/pdf.min.mjs electron-app/renderer/pdf.min.mjs
+          cp electron-app/renderer/legacy/pdf.worker.min.mjs electron-app/renderer/pdf.worker.min.mjs
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
