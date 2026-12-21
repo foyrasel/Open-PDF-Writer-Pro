@@ -1,0 +1,35 @@
+# Web version for iPad and other browsers, published with GitHub Pages.
+# One-time setup in the repository: Settings > Pages > Build and deployment > Source: GitHub Actions.
+name: Web version
+
+on:
+  push:
+    branches: [main]
+    paths: ["electron-app/renderer/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Name this build's offline cache
+        run: sed -i "s/__BUILD__/${GITHUB_SHA::8}/" electron-app/renderer/sw.js
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: electron-app/renderer
+      - id: deployment
+        uses: actions/deploy-pages@v4

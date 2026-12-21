@@ -2,6 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="theme-color" content="#ea580c" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-title" content="PDF Writer" />
+<meta name="apple-mobile-web-app-status-bar-style" content="default" />
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="icon" href="icons/icon-192.png" />
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
 <title>Open PDF Writer — Pro</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -11,7 +20,14 @@ html, body {
   background: #f3f4f6; color: #1f2937;
   display: flex; flex-direction: column;
   font-size: 13px;
+  overscroll-behavior: none; -webkit-text-size-adjust: 100%;
 }
+/* iPad Home Screen app: keep clear of the rounded corners and the clock */
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+.draft-bar { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 60; display: flex; gap: 6px; align-items: center; background: #1f2937; color: #fff; border-radius: 22px; padding: 6px 8px 6px 14px; box-shadow: 0 4px 14px rgba(0,0,0,.25); font-size: 13px; }
+.draft-bar button { border: 0; border-radius: 16px; padding: 8px 14px; font-size: 13px; cursor: pointer; background: #374151; color: #fff; }
+.draft-bar button.primary { background: #ea580c; }
+.draft-bar[hidden] { display: none; }
 .topbar { background: #fff7ed; border-bottom: 1px solid #fed7aa; padding: 6px 12px; display: flex; align-items: center; gap: 10px; flex-shrink: 0; height: 40px; }
 .topbar .logo { width: 26px; height: 26px; border-radius: 5px; background: linear-gradient(135deg, #f59e0b, #ea580c); display: flex; align-items: center; justify-content: center; color: white; font-weight: 700; font-size: 11px; }
 .topbar h1 { font-size: 13px; font-weight: 600; flex: 1; }

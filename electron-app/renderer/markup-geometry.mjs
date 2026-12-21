@@ -216,6 +216,15 @@ export function pathBuilder(m = (x, y) => [x, y]) {
         .C(cx + rx * k, cy - ry, cx + rx, cy - ry * k, cx + rx, cy).Z();
       return api;
     },
+    // the same ellipse drawn the other way round, so inside another one it leaves a hole
+    ellipseRev(cx, cy, rx, ry) {
+      const k = 0.5522847498;
+      api.M(cx + rx, cy).C(cx + rx, cy - ry * k, cx + rx * k, cy - ry, cx, cy - ry)
+        .C(cx - rx * k, cy - ry, cx - rx, cy - ry * k, cx - rx, cy)
+        .C(cx - rx, cy + ry * k, cx - rx * k, cy + ry, cx, cy + ry)
+        .C(cx + rx * k, cy + ry, cx + rx, cy + ry * k, cx + rx, cy).Z();
+      return api;
+    },
     rect(x, y, w, h) { return api.M(x, y).L(x + w, y).L(x + w, y + h).L(x, y + h).Z(); },
     poly(pts, closed) { pts.forEach((p, i) => i ? api.L(p.x, p.y) : api.M(p.x, p.y)); if (closed) api.Z(); return api; },
     toString() { return d.trim(); },
@@ -354,6 +363,8 @@ export const SYMBOLS = {
   weld: "Weld symbol",
   bolts: "Bolt group",
   count: "Count mark",
+  bardot: "Bar in section",
+  bardonut: "Bar donut",
 };
 
 // Symbols whose label sits inside the shape
@@ -361,6 +372,7 @@ export const INNER_LABEL = new Set(["grid", "revision", "count"]);
 
 // Half-size of a symbol's box around its anchor, as [left, top, right, bottom] in units of s
 export const SYMBOL_EXTENT = {
+  bardot: [0.25, 0.25, 0.25, 0.25], bardonut: [0.25, 0.25, 0.25, 0.25],
   level: [0.6, 0.9, 2.3, 0.1], weld: [0.1, 1.5, 2.5, 0.1], caret: [0.4, 1.3, 0.4, 0.1], bolts: [0.6, 0.6, 0.6, 1.1], detail: [0.7, 0.7, 0.7, 0.7],
 };
 
@@ -436,6 +448,9 @@ export function symbolShapes(kind, x, y, rot, s, z = 1) {
     case "revision": out.push({ d: B().M(0, -s * 0.62).L(s * 0.58, s * 0.38).L(-s * 0.58, s * 0.38).Z().toString(), fill: false }); break;
     case "tick": out.push({ d: B().M(-s * 0.4, 0).L(-s * 0.1, s * 0.33).L(s * 0.45, -s * 0.4).toString(), fill: false }); break;
     case "cross": out.push({ d: B().M(-s * 0.35, -s * 0.35).L(s * 0.35, s * 0.35).M(s * 0.35, -s * 0.35).L(-s * 0.35, s * 0.35).toString(), fill: false }); break;
+    // a bar cut in section (filled dot) and a donut (ring), sized from the symbol size
+    case "bardot": out.push({ d: B().ellipse(0, 0, s * 0.18, s * 0.18).toString(), fill: true }); break;
+    case "bardonut": out.push({ d: B().ellipse(0, 0, s * 0.22, s * 0.22).ellipseRev(0, 0, s * 0.12, s * 0.12).toString(), fill: true }); break;
     case "caret": out.push({ d: B().M(-s * 0.3, 0).L(0, -s * 0.5).L(s * 0.3, 0).toString(), fill: false }); break;
     case "weld": {
       out.push({ d: B().M(0, 0).L(s * 0.9, -s * 0.9).L(s * 2.4, -s * 0.9).toString(), fill: false });
@@ -465,7 +480,7 @@ export function symbolShapes(kind, x, y, rot, s, z = 1) {
 export function symbolLabelPos(kind, x, y, rot, s) {
   const r = (rot || 0) * Math.PI / 180, c = Math.cos(r), sn = Math.sin(r);
   const local = { pin: [0, s * 1.25], roller: [0, s * 1.3], fixed: [-s * 0.45, -s * 0.8], pointload: [0, -s * 1.8], moment: [0, -s * 0.85], north: [0, -s * 0.85],
-    grid: [0, 0], revision: [0, s * 0.06], count: [0, 0], level: [s * 0.5, -s * 0.5], caret: [0, -s * 0.9], weld: [s * 1.65, -s * 1.22], bolts: [0, s * 0.85] }[kind] || [0, s];
+    grid: [0, 0], revision: [0, s * 0.06], count: [0, 0], level: [s * 0.5, -s * 0.5], caret: [0, -s * 0.9], weld: [s * 1.65, -s * 1.22], bolts: [0, s * 0.85], bardot: [s * 0.55, -s * 0.35], bardonut: [s * 0.6, -s * 0.4] }[kind] || [0, s];
   return { x: x + local[0] * c - local[1] * sn, y: y + local[0] * sn + local[1] * c };
 }
 
