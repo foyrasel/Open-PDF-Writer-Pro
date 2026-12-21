@@ -13,7 +13,7 @@ pdfLibScript.src = "./pdf-lib.min.js";
 document.head.appendChild(pdfLibScript);
 await new Promise((resolve, reject) => { pdfLibScript.onload = resolve; pdfLibScript.onerror = reject; });
 
-const APP_VERSION = "2.4.0";
+const APP_VERSION = "2.5.0";
 
 const State = {
   pdf: null, pdfBytes: null, fileName: "", filePath: null,
@@ -268,6 +268,18 @@ function prims(a, z, opts = {}) {
     case "callout": {
       const tip = { x: a.x, y: a.y };
       const bx = a.bx, by = a.by, bw = a.bw, bh = a.bh;
+      if (a.style === "bar") { // rebar callout: dot on the bar, leader to a line with the bar text on it
+        const right = bx + bw / 2 >= tip.x;
+        const j = { x: right ? bx : bx + bw, y: by + bh };
+        const d = B().M(tip.x, tip.y).L(j.x, j.y).L(right ? bx + bw : bx, by + bh).toString();
+        stroke(d, { cap: "round", join: "round", dash: null });
+        P.push({ t: "path", d: B().ellipse(tip.x, tip.y, Math.max(1.1, swPt * 1.1), Math.max(1.1, swPt * 1.1)).toString(), fill: color, fo: op });
+        const size = a.fontSize || 11, pad = 3;
+        const lines = wrapLines(a.text || "", size, Math.max(10, bw - pad * 2));
+        if (a.text || opts.screen) P.push({ t: "text", x: (bx + pad) * z, y: (by + pad) * z, angle: 0, lines: a.text ? lines : ["2-T16"], size: size * z, bold: !!a.bold, color: a.text ? color : "#9ca3af", opacity: 1, align: "left", editId: a.id });
+        hitPath(d); hitPath(B().rect(bx, by, bw, bh).toString(), true);
+        break;
+      }
       // leader joins the nearest point on the box outline
       const ax = clamp(tip.x, bx, bx + bw), ay = clamp(tip.y, by, by + bh);
       let jx = ax, jy = ay;
@@ -1403,7 +1415,7 @@ function handleCursor(id) {
 
 // ---------- in-place text editing (text boxes and callouts) ----------
 function editRect(a) {
-  return a.kind === "callout" ? { x: a.bx, y: a.by, w: a.bw, h: a.bh, pad: 4 } : { x: a.x, y: a.y, w: a.width, h: a.height, pad: 2 };
+  return a.kind === "callout" ? { x: a.bx, y: a.by, w: a.bw, h: a.bh, pad: a.style === "bar" ? 3 : 4 } : { x: a.x, y: a.y, w: a.width, h: a.height, pad: 2 };
 }
 function positionEditor(ta, a) {
   const z = State.zoom, r = editRect(a);
@@ -1420,7 +1432,7 @@ function openTextEditor(id, layer) {
   const ta = document.createElement("textarea");
   ta.className = "text-editor"; ta.dataset.annId = id;
   ta.spellcheck = true;
-  ta.placeholder = a.kind === "callout" ? "Type callout text" : "Type text";
+  ta.placeholder = a.kind === "callout" ? (a.style === "bar" ? "Bars, e.g. 2-T16" : "Type callout text") : "Type text";
   ta.value = a.text || "";
   positionEditor(ta, a);
   let snapped = false;
@@ -1441,6 +1453,13 @@ function openTextEditor(id, layer) {
   setTimeout(() => { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }, 0);
 }
 function fitTextHeight(a) {
+  // a rebar callout's line is as long as its text
+  if (a.kind === "callout" && a.style === "bar") {
+    const longest = Math.max(20, ...String(a.text || "").split("\n").map(l => textWidth(l, a.fontSize || 11, a.bold)));
+    const right = a.bx + a.bw / 2 >= a.x, w = longest + 3 * 2 + 2;
+    if (!right) a.bx = a.bx + a.bw - w;
+    a.bw = w;
+  }
   // an edited line of the PDF grows sideways, like the line it replaces, instead of wrapping
   if (a.editOf) {
     const longest = Math.max(0, ...String(a.text || "").split("\n").map(l => textWidth(l, a.fontSize || 12, a.bold, a.italic)));
@@ -1462,6 +1481,7 @@ function stopEditing() {
   const id = State.editingId; if (!id) return;
   State.editingId = null;
   const a = State.annotations[id];
+  if (a && a.kind === "callout" && a.style === "bar" && (a.text || "").trim()) State.lastBarText = a.text.trim(); // the next bar callout starts with it
   if (a && a.kind === "text" && !a.editOf && !(a.text || "").trim()) { delete State.annotations[id]; if (State.selectedAnnotationId === id) State.selectedAnnotationId = null; }
   refreshAnnotations();
   UI.renderSidebarIfList();
@@ -1573,6 +1593,9 @@ const TOOL_HINTS = {
   copytext: "Drag over text to copy it. Works on scans after OCR.",
   highlight: "Drag over text to highlight it.", underline: "Drag over text to underline it.", strike: "Drag over text to strike it through.",
   text: "Click to place a text box, or drag to size it.",
+  barcallout: "Press on the bar and drag to where the text goes, then type the bars. Click on its own puts the text above right. The tool stays on for the next bars.",
+  sym_bardot: "Click each bar cut in the section. The Symbol size slider sets the dot size.",
+  sym_bardonut: "Click each bar to mark it with a donut. The Symbol size slider sets the size.",
   edittext: "Click a line of text on the page to change it. The old words are covered in white and your new text goes on top.", callout: "Press at the point to mark and drag to where the text box goes.",
   sticky: "Click to place a sticky note.",
   freehand: "Drag to draw.", rect: "Drag to draw a rectangle.", ellipse: "Drag to draw an ellipse.", cloud: "Drag to draw a cloud.",
@@ -1735,8 +1758,39 @@ function cancelDraft() {
   clearPreview(layer);
   State.draft = null;
   setStatus(TOOL_HINTS[State.activeTool] || "Ready");
+  syncDraftBar();
 }
 window.cancelDraft = cancelDraft;
+
+// While a polyline, polygon, cloud or area is being drawn: Finish, Undo point and Cancel buttons,
+// for touch screens and pens that have no right button, double-click or Esc key
+function syncDraftBar() {
+  let bar = document.getElementById("draftBar");
+  const d = State.draft;
+  const show = d && MULTI_CLICK_TOOLS.has(d.tool) && d.tool !== "angle"; // an angle finishes by itself at its third point
+  if (!show) { if (bar) bar.hidden = true; return; }
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "draftBar"; bar.className = "draft-bar";
+    bar.innerHTML = `<span id="draftBarText"></span><button id="draftUndo" title="Remove the last point">Undo point</button><button id="draftCancel">Cancel</button><button id="draftFinish" class="primary">Finish</button>`;
+    document.body.appendChild(bar);
+    for (const b of bar.querySelectorAll("button")) b.addEventListener("pointerdown", (e) => e.stopPropagation());
+    bar.querySelector("#draftFinish").onclick = () => finishDraft();
+    bar.querySelector("#draftCancel").onclick = () => cancelDraft();
+    bar.querySelector("#draftUndo").onclick = () => {
+      const dr = State.draft; if (!dr) return;
+      dr.points.pop();
+      if (!dr.points.length) { cancelDraft(); return; }
+      const layer = document.querySelector(`.annotation-layer[data-page-num="${dr.pageNum}"]`);
+      const last = dr.points[dr.points.length - 1];
+      if (layer) drawPreview(layer, draftAnn(dr.tool, dr.pageNum, [...dr.points, last]), last);
+      syncDraftBar();
+    };
+  }
+  bar.hidden = false;
+  const n = d.points.length;
+  bar.querySelector("#draftBarText").textContent = `${KIND_LABELS[d.tool] || d.tool}: ${n} point${n === 1 ? "" : "s"}`;
+}
 
 function finishDraft() {
   const d = State.draft; if (!d) return;
@@ -1772,7 +1826,9 @@ function attachToolHandlers(container, pageNum) {
     if (State.draft || MULTI_CLICK_TOOLS.has(State.activeTool)) e.preventDefault();
   });
   layer.addEventListener("pointerdown", (e) => {
-    if (e.button === 1 || (e.button === 0 && State.activeTool === "hand")) {
+    if (e.pointerType === "pen") notePen();
+    if (e.pointerType === "touch" && (Touch.count > 1 || Touch.pinching)) { drag = null; return; }
+    if (e.button === 1 || (e.button === 0 && State.activeTool === "hand") || (e.pointerType === "touch" && fingerScrolls())) {
       const v = document.getElementById("viewer");
       drag = { mode: "pan", sx: e.clientX, sy: e.clientY, sl: v.scrollLeft, st: v.scrollTop };
       layer.setPointerCapture(e.pointerId); layer.style.cursor = "grabbing";
@@ -1834,12 +1890,14 @@ function attachToolHandlers(container, pageNum) {
         d.points.push({ x: p.x, y: p.y });
         if (TWO_CLICK_TOOLS.has(tool) || (tool === "angle" && d.points.length >= 3)) { finishDraft(); return; }
         drawPreview(layer, draftAnn(tool, pageNum, [...d.points, p]), p);
+        syncDraftBar();
         return;
       }
       const p = snapPoint(raw, pageNum, null, e);
       State.draft = { tool, pageNum, points: [{ x: p.x, y: p.y }], downAt: p, pressed: true };
       layer.setPointerCapture(e.pointerId);
       drag = { mode: "draft" };
+      syncDraftBar();
       return;
     }
 
@@ -1891,7 +1949,7 @@ function attachToolHandlers(container, pageNum) {
       if (sym === "caret") setTimeout(() => { const f = document.querySelector('#propsBody [data-prop="label"], [data-prop="label"]'); if (f) { f.focus(); f.select(); } }, 30);
       return;
     }
-    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout" || tool === "copytext" || tool === "movetext" || tool === "notetext") {
+    if (TEXT_MARKUP.has(tool) || DRAG_BOX_TOOLS.has(tool) || tool === "text" || tool === "callout" || tool === "barcallout" || tool === "copytext" || tool === "movetext" || tool === "notetext") {
       drag = { mode: "box", tool, p0: raw, p1: raw };
       layer.setPointerCapture(e.pointerId);
     }
@@ -1913,6 +1971,11 @@ function attachToolHandlers(container, pageNum) {
       const p = snapPoint(raw, pageNum, d.points[d.points.length - 1], e);
       drawPreview(layer, draftAnn(d.tool, pageNum, [...d.points, p]), p);
       return;
+    }
+    if (Touch.pinching && drag) { // a second finger turned this into a pinch: drop what the first finger started
+      if (drag.mode === "draft" && State.draft && State.draft.points.length === 1) cancelDraft();
+      else if (drag.mode !== "pan") clearPreview(layer);
+      drag = null; return;
     }
     if (!drag) {
       if (SNAP_TOOLS.has(State.activeTool) && !State.draft) {
@@ -1969,7 +2032,7 @@ function attachToolHandlers(container, pageNum) {
       if (TEXT_MARKUP.has(drag.tool) || drag.tool === "copytext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#0ea5e9", strokeWidth: 1, dash: "dashed", fill: "#0ea5e91a" });
       else if (drag.tool === "text" || drag.tool === "notetext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: "#9ca3af", strokeWidth: 1, dash: "dashed" });
       else if (drag.tool === "movetext") tmp = newAnn("rect", pageNum, { x, y, width: w, height: h, color: State.toolColor, strokeWidth: 1, dash: "dashed" });
-      else if (drag.tool === "callout") tmp = calloutAnn(pageNum, drag.p0, raw);
+      else if (drag.tool === "callout" || drag.tool === "barcallout") tmp = calloutAnn(pageNum, drag.p0, raw, drag.tool === "barcallout");
       else tmp = boxAnn(drag.tool, pageNum, x, y, w, h);
       drawPreview(layer, tmp);
     }
@@ -2046,6 +2109,13 @@ function attachToolHandlers(container, pageNum) {
         addAnnotation(a, { edit: true });
         return;
       }
+      if (tool === "barcallout") { // stays on, so the next bars can be called out straight away
+        const a = calloutAnn(pageNum, p0, clicked ? { x: p0.x + 25, y: p0.y - 30 } : p1, true);
+        State.lastBarText = State.lastBarText || "2-T16";
+        a.text = State.lastBarText; fitTextHeight(a);
+        addAnnotation(a, { edit: true });
+        return;
+      }
       if (clicked && !tool.startsWith("form_")) return;
       const box = clicked ? boxAnn(tool, pageNum, p0.x, p0.y, tool === "form_text" ? 150 : tool === "form_signature" ? 180 : 14, tool === "form_text" ? 22 : tool === "form_signature" ? 48 : 14) : boxAnn(tool, pageNum, x, y, w, h);
       if (tool === "cloud_review") State.nextIssueNumber++;
@@ -2063,11 +2133,82 @@ function attachToolHandlers(container, pageNum) {
 }
 window.attachToolHandlers = attachToolHandlers;
 
-function calloutAnn(pageNum, tip, boxPt) {
-  const bw = 140, fs = State.toolFontSize;
-  const bh = fs * LINE_H + 9;
+// =====================================================================
+// Touch screens (iPad and touch laptops): pinch to zoom with two fingers,
+// and once an Apple Pencil or other pen is used, the pen draws and a finger scrolls.
+// View → Finger chooses: Auto, Draws or Scrolls.
+// =====================================================================
+const Touch = { count: 0, pinching: false };
+State.fingerMode = localStorage.getItem("opdf-finger") || "auto";
+State.penSeen = false;
+const FINGER_LABELS = { auto: "Finger: Auto", draw: "Finger draws", scroll: "Finger scrolls" };
+function fingerScrolls() {
+  return State.fingerMode === "scroll" || (State.fingerMode === "auto" && State.penSeen);
+}
+function notePen() {
+  if (State.penSeen) return;
+  State.penSeen = true;
+  if (State.fingerMode === "auto") toast("Pen found: the pen draws and your finger scrolls. Change it under View, Finger.", 5000);
+}
+window.cycleFingerMode = () => {
+  const order = ["auto", "draw", "scroll"];
+  State.fingerMode = order[(order.indexOf(State.fingerMode) + 1) % order.length];
+  localStorage.setItem("opdf-finger", State.fingerMode);
+  toast({ auto: "Finger draws until you use a pen, then it scrolls", draw: "Finger draws and marks", scroll: "Finger scrolls, pen or mouse draws" }[State.fingerMode]);
+  UI.renderRibbon?.();
+};
+const hasTouch = () => navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+
+function setupTouch() {
+  const v = document.getElementById("viewer");
+  if (!v) return;
+  let pinch = null;
+  const two = (t) => { const a = t[0], b = t[1]; return { cx: (a.clientX + b.clientX) / 2, cy: (a.clientY + b.clientY) / 2, d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1 }; };
+  v.addEventListener("touchstart", (e) => {
+    Touch.count = e.touches.length;
+    if (e.touches.length === 2 && State.pdf) {
+      const g = two(e.touches), vr = v.getBoundingClientRect();
+      pinch = { ...g, z0: State.zoom, vr, r: 1, dx: 0, dy: 0 };
+      Touch.pinching = true;
+      v.style.transformOrigin = `${g.cx - vr.left}px ${g.cy - vr.top}px`;
+      e.preventDefault();
+    }
+  }, { passive: false });
+  v.addEventListener("touchmove", (e) => {
+    if (!pinch || e.touches.length < 2) return;
+    const g = two(e.touches);
+    pinch.r = clamp(g.d / pinch.d, 0.25 / pinch.z0, 6 / pinch.z0);
+    pinch.dx = g.cx - pinch.cx; pinch.dy = g.cy - pinch.cy;
+    v.style.transform = `translate(${pinch.dx}px, ${pinch.dy}px) scale(${pinch.r})`;
+    e.preventDefault();
+  }, { passive: false });
+  const end = (e) => {
+    Touch.count = e.touches.length;
+    if (!pinch || e.touches.length >= 2) return;
+    const p = pinch; pinch = null;
+    v.style.transform = ""; v.style.transformOrigin = "";
+    v.scrollLeft -= p.dx; v.scrollTop -= p.dy;
+    const anchor = { x: p.cx - p.vr.left, y: p.cy - p.vr.top };
+    if (Math.abs(p.r - 1) > 0.03) setZoom(p.z0 * p.r, anchor);
+    setTimeout(() => { if (!pinch) Touch.pinching = false; }, 80);
+  };
+  v.addEventListener("touchend", end);
+  v.addEventListener("touchcancel", end);
+  // Safari's own page zoom would zoom the whole app instead of the drawing
+  document.addEventListener("gesturestart", (e) => e.preventDefault());
+}
+
+// Offline web version (iPad Home Screen): keep the app's files on the device
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost") && !window.electronAPI) {
+  navigator.serviceWorker.register("sw.js").catch((err) => console.warn("Offline cache not available", err));
+}
+
+function calloutAnn(pageNum, tip, boxPt, bar = false) {
+  const bw = bar ? 50 : 140, fs = bar ? Math.min(State.toolFontSize, 10) : State.toolFontSize;
+  const bh = fs * LINE_H + (bar ? 6 : 9);
   const right = boxPt.x >= tip.x;
-  return newAnn("callout", pageNum, { x: tip.x, y: tip.y, bx: right ? boxPt.x : boxPt.x - bw, by: boxPt.y - bh / 2, bw, bh, text: "", fontSize: fs, dash: "solid", strokeWidth: Math.min(State.toolStrokeWidth, 1.5) });
+  // a rebar callout's line sits at the point where the drag ended
+  return newAnn("callout", pageNum, { x: tip.x, y: tip.y, bx: right ? boxPt.x : boxPt.x - bw, by: bar ? boxPt.y - bh : boxPt.y - bh / 2, bw, bh, text: "", fontSize: fs, dash: "solid", strokeWidth: Math.min(State.toolStrokeWidth, bar ? 1 : 1.5), ...(bar ? { style: "bar" } : {}) });
 }
 
 function uniqueFieldName(tool) {
@@ -4044,6 +4185,7 @@ const ENG_ICONS = {
   bar_straight: '<path d="M2 8h12"/><circle cx="2.5" cy="8" r="1.4" fill="currentColor"/><circle cx="13.5" cy="8" r="1.4" fill="currentColor"/>',
   bar_l: '<path d="M2 4h11v9"/>', bar_135: '<path d="M2 5h11l-4 5"/>', bar_u: '<path d="M3 3v10h10V3"/>', bar_lap: '<path d="M1 6.5h10M5 9.5h10"/>',
   stirrup: '<rect x="3" y="3" width="10" height="10" rx="2"/><path d="M4.5 3l3 3M3 4.5l3 3"/>',
+  barcallout: '<circle cx="3" cy="12.5" r="1.6" fill="currentColor"/><path d="M3 12.5L7 6h8"/><path d="M8.5 4h5"/>',
   section: '<path d="M2 8h12" stroke-dasharray="3 1.5 .5 1.5"/><path d="M2.5 8V3M13.5 8V3"/><path d="M1 4.5l1.5-2 1.5 2M12 4.5l1.5-2 1.5 2"/>',
   movetext: '<rect x="1.5" y="3" width="6" height="4" stroke-dasharray="2 1"/><path d="M7.5 9l5 3"/><path d="M10.5 12.6l2.2-.5-.9-2"/>',
   textsize: '<rect x="1.5" y="4" width="13" height="8" stroke-dasharray="2 1"/><path d="M4 10l2-4.5L8 10M4.8 8.4h2.4M10 10V7M9 7h2"/>',
@@ -4060,7 +4202,9 @@ function RIBBON_ENGINEERING() {
   return group("Audit", ico("📐", "Drawing Audit", "showAuditPanel()", "Check text sizes, line weights and layers before printing"))
     + group("Rebar", eng("bar_straight", "Straight", "Straight bar: click both ends") + eng("bar_l", "L bend", "Bar with a 90° bend: click the start, then the bent end")
       + eng("bar_135", "135° hook", "Bar with a 135° hook at the end") + eng("bar_u", "U bar", "U bar: click both ends")
-      + eng("bar_lap", "Lap", "Lap splice: click both ends of the lap") + eng("stirrup", "Stirrup", "Stirrup or tie: drag around the bars"), "compact")
+      + eng("bar_lap", "Lap", "Lap splice: click both ends of the lap") + eng("stirrup", "Stirrup", "Stirrup or tie: drag around the bars")
+      + sym("bardot", "●", "Bar dot", "Bar cut in section: click each bar") + sym("bardonut", "◎", "Bar donut", "Donut mark for a bar: click each bar")
+      + eng("barcallout", "Bar callout", "Rebar callout: press on the bar and drag to where the text goes, then type the bars"), "compact")
     + group("Text review", eng("movetext", "Move text", "Box the text, then click where it should go") + eng("textsize", "Text size", "Box text whose size is wrong and note the right size")
       + eng("notetext", "Instruction", "Instruction note box") + sym("caret", "‸", "Insert text", "Caret where text is missing")
       + toolBtn("strike", "<s>S</s>", "Strike text", "Strike through text to remove (S)") + eng("dimq", "Dim missing", "Mark where a dimension is missing"), "compact")
@@ -4103,6 +4247,7 @@ function RIBBON_VIEW() {
     + group("Page Display", Object.keys(VIEW_MODES).map(m => `<button class="rbtn${State.viewMode === m ? " active" : ""}" onclick="setViewMode('${m}')" title="${VIEW_MODES[m]}"><span class="icon">${VIEW_ICONS[m]}</span><span class="text">${{ single: "Single", continuous: "Scrolling", two: "Two Pages", "two-continuous": "Two Scrolling" }[m]}</span></button>`).join("") + ico("⛶", "Full Screen", "toggleFullScreen()", "Full screen for reading (F11)") + `<button class="rbtn${State.floatBar ? " active" : ""}" onclick="toggleFloatBar()" title="Show a small drawing toolbar over the page (Shift+T)"><span class="icon">✎</span><span class="text">Draw Toolbar</span></button>`)
     + group("Zoom", ico("+", "Zoom In", "zoomIn()") + ico("−", "Zoom Out", "zoomOut()") + ico("1:1", "100%", "setZoom(1)") + ico("↔", "Fit Width", "fitWidth()") + ico("▣", "Fit Page", "fitPage()"))
     + group("Rotation", ico("⟳", "Rotate View", "rotateView()", "Turn the view only; the file isn't changed") + ico("↑", "Reset", "rotateView(0)"))
+    + (hasTouch() ? group("Touch", ico("☝", FINGER_LABELS[State.fingerMode], "cycleFingerMode()", "What a finger does on the page: Auto (draws until a pen is used), Draws, or Scrolls")) : "")
     + group("Panels", ico("📑", "Pages", "UI.switchSidebar('thumbs')") + ico("✎", "Markups", "UI.switchSidebar('markups')") + ico("💬", "Comments", "UI.switchSidebar('comments')") + ico("🔖", "Bookmarks", "UI.switchSidebar('bookmarks')") + ico("🗂", "Layers", "UI.switchSidebar('layers')"));
 }
 const RIBBONS = { home: RIBBON_HOME, annotate: RIBBON_ANNOTATE, draw: RIBBON_DRAW, measure: RIBBON_MEASURE, engineering: RIBBON_ENGINEERING, page: RIBBON_PAGE, edit: RIBBON_EDIT, tools: RIBBON_TOOLS, view: RIBBON_VIEW };
@@ -4767,4 +4912,5 @@ UI.renderSidebar();
 updateTitle();
 setStatus("Open a PDF to start");
 window.appReady = true;
+setupTouch();
 window.electronAPI?.rendererReady?.();

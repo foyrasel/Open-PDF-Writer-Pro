@@ -129,6 +129,8 @@ review clouds and stamps:
 - Structural symbols: pinned, roller and fixed supports, point load, UDL, moment, north arrow
 - Dimension lines, callouts with a leader, cloud polygons, polylines and polygons
 - **Rebar marks**: straight bar, L bend, 135° hook, U bar, lap splice and stirrup or tie, each with a bar label like `3-T16 @150`; flip the bend side in the panel
+- **Bar dots and donuts**: click each bar cut in a section (filled dot) or mark it with a donut; the Symbol size slider sets the size
+- **Bar callout**: a dot on the bar and a leader to the bar text on a line, like `3-T20 (TOP)`; the tool stays on and remembers the last text, so a row of callouts is quick
 - **Drawing marks**: grid bubble, detail mark, section cut, level mark, weld symbol and bolt group
 - **Drawing review marks**: move text (box the text, then click where it goes), text size, instruction note, insert text caret, missing dimension, checked and wrong marks, numbered revision triangles, count marks with a running total, slab or wall opening, and a hatched delete mark
 - **Review stamps**: Approved, Approved as noted, Revise and resubmit, Not approved and For information
@@ -181,8 +183,16 @@ review clouds and stamps:
 
 ## 📦 Install
 
+### iPad (and any browser)
+1. Open **https://foyrasel.github.io/Open-PDF-Writer-Pro/** in Safari
+2. Tap **Share** → **Add to Home Screen**. It opens full screen like an app and works offline after the first visit
+3. **Open** picks a PDF from Files; **Save** downloads the marked copy to Files → Downloads
+- With an **Apple Pencil**, the Pencil draws and your finger scrolls; pinch with two fingers to zoom. Without a Pencil your finger draws. Change it under **View → Finger**
+- Polylines, polygons, clouds and areas show **Finish**, **Undo point** and **Cancel** buttons while you draw
+- Runs entirely on the iPad; nothing is uploaded
+
 ### Windows installer (recommended)
-1. Download **`OpenPDFWriter-Setup-2.4.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Setup-2.5.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Run it, pick where to install, and finish. You get Start menu and desktop shortcuts, and
    **Open PDF Writer** appears in *Open with* for every PDF
 3. Uninstall any time from Windows Settings → Apps
@@ -191,7 +201,7 @@ review clouds and stamps:
 > Click **More info** → **Run anyway**.
 
 ### Windows (portable, no install)
-1. Download **`OpenPDFWriter-Portable-2.4.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Portable-2.5.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
 
@@ -278,6 +288,7 @@ npm run dist:linux   # Linux .AppImage
 - [x] Continuous and two-page views, text selection, links and table of contents (v2.4)
 - [x] Fill existing form fields, signatures, blank pages and images to PDF (v2.4)
 - [x] Drawing audit and drawing review tools (v2.4)
+- [x] iPad and browser version with Apple Pencil, offline (v2.5)
 - [ ] Multi-language UI (help wanted!)
 - [ ] Auto-update & code signing
 - [ ] winget / Homebrew distribution
@@ -305,7 +316,8 @@ unit tests for the PDF operations.
 ## Known limitations
 
 - **Password protection**: pdf-lib cannot encrypt PDFs; use [qpdf](https://github.com/qpdf/qpdf) (`qpdf --encrypt user owner 256 -- in.pdf out.pdf`)
-- **Editing existing text**: PDFs don't support true text editing — use **Add Text** to overlay corrections
+- **Editing existing text**: PDFs don't support true text editing. **Edit Text** covers the old words in white and puts your text on top; the old words stay in the file underneath
+- **iPad**: the web version can't open recent files or save over the original; Save downloads a new copy to Files
 - **OCR accuracy** depends on the scan: clean, straight scans at 200 to 300 dpi read best. Handwriting and sideways pages aren't read. Check important numbers before relying on them
 - **Saved markups are flattened**: Save writes a copy with markups drawn into the page, so they can't be moved again after reopening (sticky notes and form fields stay editable). Keep the original file for further edits.
 - **Symbols in saved text**: the standard PDF fonts can't show every character, so on save `≥` becomes `>=`, `σ` becomes `sigma` and so on. On screen everything shows as typed.
