@@ -192,7 +192,7 @@ review clouds and stamps:
 - Runs entirely on the iPad; nothing is uploaded
 
 ### Windows installer (recommended)
-1. Download **`OpenPDFWriter-Setup-2.5.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Setup-2.5.1.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Run it, pick where to install, and finish. You get Start menu and desktop shortcuts, and
    **Open PDF Writer** appears in *Open with* for every PDF
 3. Uninstall any time from Windows Settings → Apps
@@ -201,7 +201,7 @@ review clouds and stamps:
 > Click **More info** → **Run anyway**.
 
 ### Windows (portable, no install)
-1. Download **`OpenPDFWriter-Portable-2.5.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Portable-2.5.1.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
 

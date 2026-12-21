@@ -2,7 +2,7 @@
 
 | Files | Project | License |
 |---|---|---|
-| `pdf.min.mjs`, `pdf.worker.min.mjs` | [PDF.js](https://github.com/mozilla/pdf.js) | Apache-2.0 |
+| `pdf.min.mjs`, `pdf.worker.min.mjs`, `legacy/` (the build for older browsers) | [PDF.js](https://github.com/mozilla/pdf.js) | Apache-2.0 |
 | `pdf-lib.min.js` | [pdf-lib](https://github.com/Hopding/pdf-lib) | MIT |
 | `fontkit.umd.min.js` | [@pdf-lib/fontkit](https://github.com/Hopding/fontkit) 1.1.1 | MIT |
 | `regenerator-runtime.js` | [regenerator-runtime](https://github.com/facebook/regenerator) | MIT |
