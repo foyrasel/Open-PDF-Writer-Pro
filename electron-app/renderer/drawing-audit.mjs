@@ -172,6 +172,56 @@ export function analyzeOperatorList(ol, OPS) {
   return { texts, strokes, images, hidden };
 }
 
+// Points of the drawing itself that tools can snap to: the ends, corners and
+// middles of its stroked lines, as [{ x, y, layer }] in PDF user space.
+// Path data from pdf.js: 0 move, 1 line, 2 cubic curve, 3 quadratic curve, 4 close.
+export function drawingSnapPoints(ol, OPS, limit = 300000) {
+  const STROKES = new Set([OPS.stroke, OPS.closeStroke, OPS.fillStroke, OPS.eoFillStroke, OPS.closeFillStroke, OPS.closeEOFillStroke].filter(v => v !== undefined));
+  const out = [], seen = new Set(), stack = [], mc = [];
+  let ctm = ID;
+  const layerNow = () => { for (let i = mc.length - 1; i >= 0; i--) if (mc[i]) return mc[i]; return null; };
+  const add = (x, y, layer) => {
+    const key = Math.round(x * 20) + "," + Math.round(y * 20) + "," + layer;
+    if (!isFinite(x + y) || seen.has(key)) return;
+    seen.add(key); out.push({ x, y, layer });
+  };
+  const { fnArray, argsArray } = ol;
+  for (let i = 0; i < fnArray.length && out.length < limit; i++) {
+    const args = argsArray[i];
+    switch (fnArray[i]) {
+      case OPS.save: stack.push(ctm); break;
+      case OPS.restore: case OPS.paintFormXObjectEnd: if (stack.length) ctm = stack.pop(); break;
+      case OPS.transform: ctm = mul(matArg(args), ctm); break;
+      case OPS.paintFormXObjectBegin: stack.push(ctm); if (Array.isArray(args?.[0]) || ArrayBuffer.isView(args?.[0])) ctm = mul(Array.from(args[0]), ctm); break;
+      case OPS.beginMarkedContentProps: { const p = args?.[1]; mc.push(args?.[0] === "OC" && p ? (p.type === "OCG" ? p.id : (p.ids?.[0] ?? p.id ?? null)) : null); break; }
+      case OPS.beginMarkedContent: mc.push(null); break;
+      case OPS.endMarkedContent: mc.pop(); break;
+      case OPS.constructPath: {
+        const path = args?.[1]?.[0];
+        if (!STROKES.has(args?.[0]) || !path?.length) break;
+        const layer = layerNow();
+        let cur = null, start = null;
+        const lineTo = (q) => {
+          add(q[0], q[1], layer);
+          if (cur && Math.hypot(q[0] - cur[0], q[1] - cur[1]) > 12) add((cur[0] + q[0]) / 2, (cur[1] + q[1]) / 2, layer);
+          cur = q;
+        };
+        for (let k = 0; k < path.length;) {
+          switch (path[k++]) {
+            case 0: cur = start = apply(ctm, path[k], path[k + 1]); add(cur[0], cur[1], layer); k += 2; break;
+            case 1: lineTo(apply(ctm, path[k], path[k + 1])); k += 2; break;
+            case 2: cur = apply(ctm, path[k + 4], path[k + 5]); add(cur[0], cur[1], layer); k += 6; break;
+            case 3: cur = apply(ctm, path[k + 2], path[k + 3]); add(cur[0], cur[1], layer); k += 4; break;
+            case 4: if (start) lineTo(start); break;
+            default: k = path.length; // unknown data: leave the rest of this path
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------
 // Scanned pages: estimate printed capital height from OCR word boxes.
 // A word's box runs from its tallest letter to its lowest one, so the

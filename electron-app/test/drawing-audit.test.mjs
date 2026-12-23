@@ -124,3 +124,13 @@ test("OCR heights get 0.2 mm leeway before they are flagged", () => {
   const rep = A.auditPage({ texts: [t(2.37 / A.MM_PER_PT, true), t(2.2 / A.MM_PER_PT, true)], strokes: [] }, { rules, capRatio: 0.716, allowedWeights: [] });
   assert.deepEqual(rep.texts.map(x => x.status), ["ok", "small"]);
 });
+
+test("snap points: ends, corners and middles of stroked lines, moved by the current transform", () => {
+  const O = { save: 10, restore: 11, transform: 12, stroke: 20, fill: 22, constructPath: 91 };
+  const line = new Float32Array([0, 0, 0, 1, 100, 0]), box = new Float32Array([0, 0, 0, 1, 10, 0, 1, 10, 10, 1, 0, 10, 4]);
+  const pts = A.drawingSnapPoints({
+    fnArray: [O.save, O.transform, O.constructPath, O.restore, O.constructPath, O.constructPath],
+    argsArray: [null, [2, 0, 0, 2, 5, 5], [O.stroke, [line], null], null, [O.stroke, [box], null], [O.fill, [new Float32Array([0, 77, 77, 1, 88, 88])], null]],
+  }, O).map(p => [p.x, p.y]);
+  assert.deepEqual(pts, [[5, 5], [205, 5], [105, 5], [0, 0], [10, 0], [10, 10], [0, 10]]);
+});

@@ -49,12 +49,14 @@ export function angleAt(a, v, b) {
   return d;
 }
 
-// Snap the direction p0→p1 to the nearest `step` degrees (Shift-drag)
+// Lock p0→p1 to the nearest `step` degrees: p1 is projected onto the locked
+// direction, the way AutoCAD's Ortho (90°) and Polar (15°) modes do it
 export function snapAngle(p0, p1, step = 15) {
-  const L = dist(p0, p1);
-  const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
-  const s = step * Math.PI / 180;
-  const a = Math.round(ang / s) * s;
+  const dx = p1.x - p0.x, dy = p1.y - p0.y;
+  const deg = Math.round(Math.atan2(dy, dx) * 180 / Math.PI / step) * step;
+  if (deg % 180 === 0) return { x: p1.x, y: p0.y }; // exactly level, with no rounding error
+  if (deg % 90 === 0) return { x: p0.x, y: p1.y };
+  const a = deg * Math.PI / 180, L = dx * Math.cos(a) + dy * Math.sin(a);
   return { x: p0.x + Math.cos(a) * L, y: p0.y + Math.sin(a) * L };
 }
 
@@ -262,7 +264,7 @@ export function cloudPath(x, y, w, h, z = 1, arc = 8) {
     const nx = q.y - p.y, ny = -(q.x - p.x);
     const L = Math.hypot(nx, ny) || 1;
     const bulge = Math.min(arc, Math.hypot(q.x - p.x, q.y - p.y)) * 0.55;
-    b.Q(mx - nx / L * bulge, my - ny / L * bulge, q.x, q.y);
+    b.Q(mx + nx / L * bulge, my + ny / L * bulge, q.x, q.y);
   }
   return b.Z().toString();
 }
@@ -288,7 +290,7 @@ export function cloudPolygonPath(pts, z = 1, arc = 8) {
     const mx = (p.x + q.x) / 2, my = (p.y + q.y) / 2;
     const nx = q.y - p.y, ny = -(q.x - p.x), L = Math.hypot(nx, ny) || 1;
     const bulge = Math.min(arc, dist(p, q)) * 0.55 * sign;
-    b.Q(mx - nx / L * bulge, my - ny / L * bulge, q.x, q.y);
+    b.Q(mx + nx / L * bulge, my + ny / L * bulge, q.x, q.y);
   }
   return b.Z().toString();
 }
@@ -301,6 +303,70 @@ export function arrowHeadPath(from, tip, size, z = 1) {
     .M(tip.x, tip.y)
     .L(tip.x + Math.cos(a1) * size, tip.y + Math.sin(a1) * size)
     .L(tip.x + Math.cos(a2) * size, tip.y + Math.sin(a2) * size).Z().toString();
+}
+
+// Shapes for a line end at `tip`, coming from `from`: [{ d, fill }]
+export const LINE_ENDS = { none: "None", arrow: "Arrow", open: "Open arrow", dot: "Dot", slash: "Slash" };
+export function lineEndShapes(style, from, tip, size, z = 1) {
+  const B = () => pathBuilder(scaled(z));
+  switch (style) {
+    case "arrow": return [{ d: arrowHeadPath(from, tip, size, z), fill: true }];
+    case "dot": return [{ d: B().ellipse(tip.x, tip.y, size * 0.3, size * 0.3).toString(), fill: true }];
+    case "open": case "slash": {
+      const ang = Math.atan2(tip.y - from.y, tip.x - from.x);
+      const at = (t, r) => [tip.x + Math.cos(ang + t) * r, tip.y + Math.sin(ang + t) * r];
+      const b = B();
+      if (style === "open") b.M(...at(Math.PI - 0.45, size)).L(tip.x, tip.y).L(...at(Math.PI + 0.45, size));
+      else b.M(...at(-Math.PI * 0.75, size * 0.6)).L(...at(Math.PI * 0.25, size * 0.6));
+      return [{ d: b.toString(), fill: false }];
+    }
+  }
+  return [];
+}
+
+// ---------- callout shapes ----------
+// A callout's outline fills the box (x, y, w, h): "rect", "ellipse" or
+// "triangle" (point up). The text sits in the largest handy rectangle inside.
+export function calloutTextRect(shape, x, y, w, h) {
+  const k = calloutTextShare(shape);
+  if (shape === "triangle") return { x: x + w * 0.25, y: y + h * 0.5, w: w * k, h: h * k };
+  return { x: x + w * (1 - k) / 2, y: y + h * (1 - k) / 2, w: w * k, h: h * k };
+}
+// Part of the box's width and height the text can use
+export function calloutTextShare(shape) { return shape === "ellipse" ? Math.SQRT1_2 : shape === "triangle" ? 0.5 : 1; }
+
+export function calloutOutline(shape, x, y, w, h, z = 1) {
+  const b = pathBuilder(scaled(z));
+  if (shape === "ellipse") b.ellipse(x + w / 2, y + h / 2, w / 2, h / 2);
+  else if (shape === "triangle") b.M(x + w / 2, y).L(x + w, y + h).L(x, y + h).Z();
+  else b.rect(x, y, w, h);
+  return b.toString();
+}
+
+// Where the leader from `tip` meets the callout's outline
+export function calloutAnchor(shape, x, y, w, h, tip) {
+  if (shape === "ellipse") {
+    const cx = x + w / 2, cy = y + h / 2, dx = tip.x - cx, dy = tip.y - cy;
+    const k = Math.hypot(dx / (w / 2), dy / (h / 2));
+    return k ? { x: cx + dx / k, y: cy + dy / k } : { x, y: cy };
+  }
+  if (shape === "triangle") return nearestOnPolygon([{ x: x + w / 2, y }, { x: x + w, y: y + h }, { x, y: y + h }], tip);
+  const inside = tip.x > x && tip.x < x + w && tip.y > y && tip.y < y + h;
+  if (inside) return { x, y: y + h / 2 };
+  return { x: Math.max(x, Math.min(x + w, tip.x)), y: Math.max(y, Math.min(y + h, tip.y)) };
+}
+
+// Closest point to p on a closed polygon's outline
+export function nearestOnPolygon(pts, p) {
+  let best = pts[0], bd = Infinity;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    const L2 = (b.x - a.x) ** 2 + (b.y - a.y) ** 2;
+    const t = L2 ? Math.max(0, Math.min(1, ((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / L2)) : 0;
+    const q = { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, k = dist(p, q);
+    if (k < bd) { bd = k; best = q; }
+  }
+  return best;
 }
 
 // Dash pattern (in pt) for a line style and stroke width

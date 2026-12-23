@@ -1,6 +1,6 @@
 {
   "name": "open-pdf-writer",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "description": "Free, open-source desktop PDF reader, writer and engineering markup tool. Measure to scale, clouds, callouts, structural symbols, review lists, page operations, forms. Electron + PDF.js + pdf-lib. MIT License.",
   "main": "main.cjs",
   "author": {

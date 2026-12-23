@@ -118,11 +118,19 @@ review clouds and stamps:
 - Drawing: pen (freehand), rectangle, ellipse, line, arrow, cloud, eraser, fill toggle
 - Undo/redo, comments with replies, accept/reject status per comment
 
+### Markup & Measure tab (new in v2.6)
+- One tab with the clipboard, formatting, callouts, drawing, measuring, stamps and symbols
+- **Straight lines like AutoCAD**: hold `Shift`, or turn on **Ortho** (`F8`), for level and upright lines; **Polar** (`F10`) locks to 15° steps. The buttons are also in the status bar
+- **Nine callouts**: box, circle or triangle, with an arrow, a cloud box or a cloud around any outline
+- **Highlighter pen and highlight box** that also work on scans
+- **Formatting**: line ends (arrow, open arrow, dot, slash), fill colour and opacity, text colour, bold and no border
+- **Cut, copy and paste** markups, also onto another page
+
 ### Measure to scale (new in v2.2)
 - **Length, perimeter, area, angle and circle** tools with live readouts on the drawing
 - **Drawing scale per page**: pick 1:50, 1:100, 1/4" = 1'-0" and more, type a custom scale, or **calibrate** by clicking both ends of a known dimension
 - Units: mm, cm, m, ft-in, ft, in, switchable at any time
-- Points snap to markup ends (hold `Alt` to turn off), `Shift` locks to 15° steps
+- **Snap to drawing and markups**: points snap to line ends, corners and middles in the PDF and on your markups (hold `Alt` to turn off for one point)
 - **Measurements list** with total length and area across pages, exported to CSV
 
 ### Engineering markup (new in v2.2)
@@ -192,7 +200,7 @@ review clouds and stamps:
 - Runs entirely on the iPad; nothing is uploaded
 
 ### Windows installer (recommended)
-1. Download **`OpenPDFWriter-Setup-2.5.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Setup-2.6.0.exe`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Run it, pick where to install, and finish. You get Start menu and desktop shortcuts, and
    **Open PDF Writer** appears in *Open with* for every PDF
 3. Uninstall any time from Windows Settings → Apps
@@ -201,7 +209,7 @@ review clouds and stamps:
 > Click **More info** → **Run anyway**.
 
 ### Windows (portable, no install)
-1. Download **`OpenPDFWriter-Portable-2.5.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
+1. Download **`OpenPDFWriter-Portable-2.6.0.zip`** from [Releases](https://github.com/foyrasel/Open-PDF-Writer-Pro/releases)
 2. Right-click → **Extract All…**
 3. Double-click **`Open PDF Writer.exe`**
 
@@ -247,7 +255,8 @@ npm run dist:linux   # Linux .AppImage
 | `I` | Select and copy text | `F11` | Full screen |
 | `Shift+T` | Floating draw toolbar | | |
 | `Space` / `Shift+Space` | Scroll down / up | `PgUp` / `PgDn` | Previous / next page |
-| `Shift` (drawing) | Lock to 15° steps | `Alt` (measuring) | Turn off snapping |
+| `Shift` (drawing) | Straight level or upright line | `Alt` (drawing) | Turn off snapping |
+| `F8` / `F10` | Ortho / Polar 15° on or off | `Ctrl+X` / `C` / `V` | Cut / copy / paste a markup |
 | `Esc` | Cancel the tool or close dialogs | `Ctrl+/` | Show all shortcuts |
 
 ---
@@ -289,6 +298,7 @@ npm run dist:linux   # Linux .AppImage
 - [x] Fill existing form fields, signatures, blank pages and images to PDF (v2.4)
 - [x] Drawing audit and drawing review tools (v2.4)
 - [x] iPad and browser version with Apple Pencil, offline (v2.5)
+- [x] Ortho and Polar modes, snap to drawing, and the Markup & Measure tab (v2.6)
 - [ ] Multi-language UI (help wanted!)
 - [ ] Auto-update & code signing
 - [ ] winget / Homebrew distribution
