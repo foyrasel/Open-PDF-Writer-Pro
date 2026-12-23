@@ -451,6 +451,27 @@ body.dark .float-bar .fb-btn:hover { background: #1f2937; }
 .view-controls input[type=range] { width: 110px; height: 14px; accent-color: #ea580c; margin: 0 2px; }
 .view-controls select { height: 18px; font-size: 11px; padding: 0 2px; border: 1px solid #d1d5db; border-radius: 3px; background: #fff; color: #374151; margin-left: 4px; }
 .statusbar .app-ver { color: #9ca3af; }
+.statusbar #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; margin-right: 12px; }
+.statusbar .status-right { flex-shrink: 0; }
+.draft-modes { display: flex; gap: 2px; }
+.draft-modes .dm-btn { background: transparent; border: 1px solid transparent; border-radius: 3px; height: 18px; padding: 0 5px; font-size: 10px; letter-spacing: .03em; color: #6b7280; cursor: pointer; }
+.draft-modes .dm-btn:hover { background: #e5e7eb; }
+.draft-modes .dm-btn.on { background: #fde7d6; border-color: #fdba74; color: #c2410c; font-weight: 600; }
+body.dark .draft-modes .dm-btn { color: #9ca3af; }
+body.dark .draft-modes .dm-btn:hover { background: #374151; }
+body.dark .draft-modes .dm-btn.on { background: #431407; border-color: #9a3412; color: #fdba74; }
+/* icon-only groups: the name is in the tooltip */
+.ribbon-group.compact.icons .rbtn { padding: 3px 5px; min-height: 24px; justify-content: center; }
+.ribbon-group.compact.icons .rbtn .text { display: none; }
+.ribbon-group.compact.icons .rbtn .icon { width: 20px; font-size: 15px; white-space: nowrap; }
+.ribbon-group.compact.icons .rbtn .icon svg { width: 18px; height: 18px; }
+/* formatting group of the Markup & Measure tab */
+.format-grid { display: grid; grid-template-columns: auto auto auto auto; gap: 4px 6px; align-items: center; font-size: 11px; }
+.format-grid > span { display: flex; align-items: center; gap: 4px; }
+.format-grid > label { color: #6b7280; }
+.format-grid input[type=number] { width: 48px; }
+.format-grid input[type=color] { width: 24px; height: 20px; padding: 0; }
+.format-grid label.inline { display: inline-flex; align-items: center; gap: 3px; margin: 0; }
 body.dark .view-controls .vc-btn { color: #d1d5db; }
 body.dark .view-controls .vc-btn:hover { background: #374151; }
 body.dark .view-controls .vc-btn.on { background: #431407; border-color: #9a3412; color: #fdba74; }
@@ -486,6 +507,7 @@ body.reading .topbar, body.reading .ribbon, body.reading .ribbon-tabs, body.read
 <!-- Ribbon tabs -->
 <div class="ribbon-tabs" id="ribbonTabs">
   <button class="active" data-tab="home" onclick="UI.switchTab('home')">Home</button>
+  <button data-tab="markup" onclick="UI.switchTab('markup')">Markup &amp; Measure</button>
   <button data-tab="annotate" onclick="UI.switchTab('annotate')">Annotate</button>
   <button data-tab="draw" onclick="UI.switchTab('draw')">Draw</button>
   <button data-tab="measure" onclick="UI.switchTab('measure')">Measure</button>
@@ -536,7 +558,7 @@ body.reading .topbar, body.reading .ribbon, body.reading .ribbon-tabs, body.read
 <!-- Status bar -->
 <div class="statusbar">
   <span id="status">Ready</span>
-  <span class="status-right"><span id="viewControls" class="view-controls"></span><span class="app-ver">Open PDF Writer Pro <span id="appVersion"></span></span></span>
+  <span class="status-right"><span id="draftModes" class="draft-modes"></span><span id="viewControls" class="view-controls"></span><span class="app-ver">Open PDF Writer Pro <span id="appVersion"></span></span></span>
 </div>
 
 <input type="file" id="fileInput" accept="application/pdf,.pdf" style="display:none" />

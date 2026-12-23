@@ -78,3 +78,27 @@ test("every structural symbol draws without NaN", () => {
     assert.ok(!/NaN/.test(JSON.stringify(shapes)), k);
   }
 });
+
+test("Ortho keeps lines exactly level or upright and Polar uses 15° steps", () => {
+  const o = { x: 10, y: 20 };
+  assert.deepEqual(G.snapAngle(o, { x: 110, y: 45 }, 90), { x: 110, y: 20 });
+  assert.deepEqual(G.snapAngle(o, { x: 0, y: 90 }, 90), { x: 10, y: 90 });
+  assert.deepEqual(G.snapAngle(o, { x: -90, y: 21 }, 15), { x: -90, y: 20 });
+  const p = G.snapAngle(o, { x: 110, y: 78 }, 15); // near 30°
+  near(Math.atan2(p.y - o.y, p.x - o.x) * 180 / Math.PI, 30, 1e-9);
+});
+
+test("callout leaders meet the balloon's outline", () => {
+  assert.deepEqual(G.calloutAnchor("rect", 0, 0, 100, 20, { x: 150, y: 10 }), { x: 100, y: 10 });
+  const e = G.calloutAnchor("ellipse", 0, 0, 100, 50, { x: 200, y: 25 });
+  near(e.x, 100); near(e.y, 25);
+  assert.deepEqual(G.calloutAnchor("triangle", 0, 0, 100, 50, { x: 50, y: 90 }), { x: 50, y: 50 });
+  // the text rectangle's top corners sit on the triangle's sides
+  assert.deepEqual(G.calloutTextRect("triangle", 0, 0, 100, 50), { x: 25, y: 25, w: 50, h: 25 });
+});
+
+test("cloud arcs bulge outward whichever way the outline was drawn", () => {
+  const minY = (d) => Math.min(...[...d.matchAll(/(-?[\d.]+) (-?[\d.]+)/g)].map(m => +m[2]));
+  const sq = [{ x: 0, y: 0 }, { x: 60, y: 0 }, { x: 60, y: 60 }, { x: 0, y: 60 }];
+  for (const d of [G.cloudPath(0, 0, 60, 60), G.cloudPolygonPath(sq), G.cloudPolygonPath([...sq].reverse())]) assert.ok(minY(d) < -2);
+});
