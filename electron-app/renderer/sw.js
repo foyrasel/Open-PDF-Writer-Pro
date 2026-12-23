@@ -5,6 +5,7 @@ const CACHE = "opdf-" + VERSION;
 const CORE = [
   "./", "./index.html", "./app.mjs", "./markup-geometry.mjs", "./drawing-audit.mjs", "./ocr.mjs",
   "./pdf.min.mjs", "./pdf.worker.min.mjs", "./pdf-lib.min.js", "./fontkit.umd.min.js", "./regenerator-runtime.js",
+  "./wasm/jbig2.wasm", "./wasm/openjpeg.wasm", "./wasm/qcms_bg.wasm",
   "./fonts/noto-sans-bengali.woff", "./manifest.webmanifest", "./icons/icon-192.png", "./icons/icon-512.png", "./icons/apple-touch-icon.png",
 ];
 

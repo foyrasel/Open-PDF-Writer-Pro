@@ -3193,7 +3193,8 @@ function pdfDate(iso) {
 function fileKey() { return State.filePath || State.fileName || ""; }
 
 async function openPdfJs(bytes, password) {
-  const task = pdfjsLib.getDocument({ data: bytes.slice(), password, isEvalSupported: false });
+  // wasm/ holds the decoders for fax (CCITT), JBIG2 and JPEG 2000 images; without them such scans come out blank
+  const task = pdfjsLib.getDocument({ data: bytes.slice(), password, isEvalSupported: false, wasmUrl: new URL("./wasm/", import.meta.url).href });
   return await task.promise;
 }
 
