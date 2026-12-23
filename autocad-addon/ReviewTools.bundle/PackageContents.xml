@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0" AppVersion="1.0.0" ProductCode="{6E0B5C1E-3C0B-4B53-9E0D-5A7C2F1D8A41}" UpgradeCode="{B1F6E0A7-52D4-4A7C-8E57-0C3D9A6B7E12}"
+  Name="Review Tools" Description="Drawing review marks: callouts, numbered clouds, highlighters, measuring, stamps and an issue list" Author="Open PDF Writer contributors">
+  <CompanyDetails Name="Open PDF Writer contributors" Url="https://github.com/foyrasel/Open-PDF-Writer-Pro" />
+  <Components>
+    <RuntimeRequirements OS="Win32|Win64" Platform="AutoCAD*" SeriesMin="R19.0" SupportPath="./Contents|./Contents/Icons" />
+    <ComponentEntry AppName="ReviewTools" Version="1.0.0" ModuleName="./Contents/ReviewTools.lsp" LoadOnAutoCADStartup="True" />
+  </Components>
+</ApplicationPackage>

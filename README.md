@@ -133,6 +133,11 @@ review clouds and stamps:
 - **Snap to drawing and markups**: points snap to line ends, corners and middles in the PDF and on your markups (hold `Alt` to turn off for one point)
 - **Measurements list** with total length and area across pages, exported to CSV
 
+### Review tools inside AutoCAD (new)
+
+Prefer to mark up the DWG itself? The [AutoCAD add-on](autocad-addon/README.md) has callouts, numbered review clouds,
+highlighters, measuring, stamps and an issue list. It is new and has not been tried in a real AutoCAD yet.
+
 ### Engineering markup (new in v2.2)
 - Structural symbols: pinned, roller and fixed supports, point load, UDL, moment, north arrow
 - Dimension lines, callouts with a leader, cloud polygons, polylines and polygons
